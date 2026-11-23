@@ -1,4 +1,5 @@
 #include "mace_lsc_cuda.hpp"
+#include "mace_lsc_cuda_mesh.hpp"
 #include "mace_lsc_forward.hpp"
 #include "mace_lsc_charge_exchange.hpp"
 #include "mace_lsc_reverse_exchange.hpp"
@@ -55,6 +56,9 @@ LSCCudaArray host_array(const LSCCudaArray& metadata)
 } // namespace
 
 struct MACELSCCuda::DeviceData {
+    std::vector<std::unique_ptr<LSCCudaMesh>> batch_meshes;
+    double batch_spacing = 0;
+    int batch_order = 0;
     bool compact_first_active=false;
     bool owned_device_graph=false;
     std::array<bool,2> source_scalar_couplings{};
@@ -1709,3 +1713,5 @@ LSCElectrostaticsContext MACELSCCuda::electrostatics_context(const std::array<do
     std::copy_n(ep.self_real,4,p.realspace_self.begin());std::copy_n(ep.displacements,9,p.displacements.begin());
     p.sigma=ep.sigma;p.offset=ep.offset;p.epsilon=ep.epsilon;p.include_self=ep.include_self;return context;
 }
+
+#include "mace_lsc_cuda_batch.cuh"

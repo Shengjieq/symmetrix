@@ -183,6 +183,13 @@ public:
         const std::array<bool,3>& pbc,const std::string& mode="auto",const std::array<double,3>& field={},bool compute_stress=false);
     void evaluate_forces(bool compute_stress=false);
     std::map<std::string,LSCCudaArray> download_forces(bool diagnostics=true) const;
+    // Disconnected multi-system graph: shared neural weights/GEMMs, separate
+    // fully-periodic mesh solves and independent energy/virial reductions.
+    std::map<std::string,LSCCudaArray> compute_batched_mesh(
+        std::span<const int> types,std::span<const int> senders,std::span<const int> receivers,
+        std::span<const double> vectors,std::span<const double> positions,
+        std::span<const int> node_offsets,std::span<const int> edge_offsets,
+        std::span<const double> cells,double spacing=.7,int order=8);
     size_t sgemm_calls() const;
     size_t tensor_core_gemm_calls() const;
     size_t workspace_bytes() const;

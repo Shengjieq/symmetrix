@@ -124,3 +124,9 @@ void MACELSCCuda::complete_force_exchange(){throw std::runtime_error("CUDA suppo
 int MACELSCCuda::distributed_reverse_phase()const{throw std::runtime_error("CUDA support is not built");}
 
 LSCElectrostaticsContext MACELSCCuda::electrostatics_context(const std::array<double,9>&,const std::array<bool,3>&,const std::string&)const{throw std::runtime_error("CUDA support is not built");}
+
+std::map<std::string,LSCCudaArray> MACELSCCuda::compute_batched_mesh(
+    std::span<const int>,std::span<const int>,std::span<const int>,
+    std::span<const double>,std::span<const double>,std::span<const int>,
+    std::span<const int>,std::span<const double>,double,int)
+{throw std::runtime_error("MACELSCCuda: CUDA support is not built");}

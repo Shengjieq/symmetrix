@@ -60,6 +60,31 @@ void bind_mace_lsc_cuda(py::module_& m)
     },py::arg("filename"),py::arg("precision")="float32");
     auto cls=py::class_<MACELSCCuda>(m,"MACELSCCuda","Native LSC CUDA energy, charge transfers, dipoles, analytic forces and stress.");
     lsc_binding::bind_stages(cls);
+    cls.def("compute_batched_mesh",[](MACELSCCuda& self,const py::array& types,
+        const py::array& edges,const py::array& vectors,const py::array& positions,
+        const py::array& node_offsets,const py::array& edge_offsets,const py::array& cells,
+        double spacing,int order){
+        auto graph=lsc_binding::graph_input(types,edges,vectors);
+        if(positions.ndim()!=2 || positions.shape(0)!=types.size() || positions.shape(1)!=3)
+            throw std::invalid_argument("expected positions[N,3]");
+        if(node_offsets.ndim()!=1 || edge_offsets.ndim()!=1 || cells.ndim()!=3 ||
+           cells.shape(1)!=3 || cells.shape(2)!=3 || cells.shape(0)+1!=node_offsets.size())
+            throw std::invalid_argument("expected offsets[B+1] and cells[B,3,3]");
+        auto xyz=lsc_binding::real_array(positions,"positions");
+        auto boxes=lsc_binding::real_array(cells,"cells");
+        auto no=lsc_binding::indices(node_offsets,"node_offsets");
+        auto eo=lsc_binding::indices(edge_offsets,"edge_offsets");
+        std::map<std::string,LSCCudaArray> result;
+        {py::gil_scoped_release release;
+         result=self.compute_batched_mesh(graph.types,graph.senders(),graph.receivers(),
+            {graph.vectors.data(),size_t(graph.vectors.size())},
+            {xyz.data(),size_t(xyz.size())},no,eo,
+            {boxes.data(),size_t(boxes.size())},spacing,order);}
+        return arrays(result);
+    },py::arg("node_types"),py::arg("edge_index"),py::arg("edge_vectors"),
+      py::arg("positions"),py::arg("node_offsets"),py::arg("edge_offsets"),
+      py::arg("cells"),py::arg("spacing")=.7,py::arg("order")=8);
+
     cls.def("download_atomic_charges",[](const MACELSCCuda& self){
         LSCCudaArray out;{py::gil_scoped_release release;out=self.download_atomic_charges();}return numpy(out);
     },"Read only predicted atomic charges, without edge diagnostics.")
