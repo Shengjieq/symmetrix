@@ -192,6 +192,7 @@ struct MACELSCCuda::DeviceData {
         // Release solver plans/captured device resources while this device and
         // stream are still active. Member destruction happens after this body.
         electrostatics_hook = {};
+        batch_meshes.clear();
         workspace.clear();
         allocations.clear();
         if(blas)cublasDestroy(blas);
