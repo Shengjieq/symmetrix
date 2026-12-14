@@ -70,12 +70,15 @@ def main():
     p.add_argument("--state", choices=["associated", "dissociated"], required=True)
     p.add_argument("--mode", choices=["npt", "nvt", "trpmd"], required=True)
     p.add_argument("--method", default="port")
+    p.add_argument("--engine", choices=["ipi","cuda"], default="ipi")
+    p.add_argument("--seed", type=int, default=83931, help="Independent CUDA thermostat seed")
     p.add_argument("--skin", type=float, default=0.)
     p.add_argument("--batch", type=int, default=32, choices=range(1,33))
     p.add_argument("--warmup", type=int, default=10)
     p.add_argument("--steps", type=int, default=60)
     p.add_argument("--lsc-only", action="store_true")
     p.add_argument("--restart", type=Path, help="Start from a previous ring-polymer checkpoint")
+    p.add_argument("--record", action="store_true", help="Save phase space and a checkpoint after timing")
     p.add_argument("--prepare", action="store_true")
     a = p.parse_args()
     if Path("input.xml").exists():
@@ -95,6 +98,13 @@ def main():
     assert thermostat.pilescale == (0.5 if a.mode == "trpmd" else 1.)
     assert np.allclose(thermostat.tauk * s.nm.dynomegak[1:], 1/(2*thermostat.pilescale))
     assert np.allclose(s.nm.dynomegak, s.nm.omegak)
+    if a.engine=="cuda":
+        from ring import benchmark
+        benchmark(sim,a)
+        return
+    if a.restart or a.record:
+        np.savez("initial.npz", x=np.array(s.beads.q).reshape(32,-1,3)/ANG,
+                 cell=np.asarray(s.cell.h).T/ANG, p=np.array(s.beads.p), m=np.array(s.beads.m))
     starts, service = [], []
     original = sim.run_step
     def step(i):
@@ -107,7 +117,11 @@ def main():
     durations = np.diff(starts)[a.warmup:] * 1000
     assert len(durations) == a.steps
     assert sum(k*v for k,v in driver.sizes.items()) == 32*(len(starts)+1), driver.sizes
-    arrays = dict(x=np.array(s.beads.q).reshape(32,-1,3)/ANG,
+    if a.record:
+        sim.chk.store()
+        sim.chk.status.step.store(int(sim.step)+1)
+        sim.chk.write(store=False)
+    arrays = dict(p=np.array(s.beads.p), m=np.array(s.beads.m), x=np.array(s.beads.q).reshape(32,-1,3)/ANG,
                   cell=np.asarray(s.cell.h).T/ANG, energy=np.array(s.forces.pots)/HA,
                   forces=np.array(s.forces.f).reshape(32,-1,3)*ANG/HA,
                   virial=np.array(s.forces.virs)/HA)
@@ -117,7 +131,7 @@ def main():
     ms = float(durations.mean())
     r = dict(state=a.state, mode=a.mode, method=a.method, batch=a.batch,
              lsc_only=a.lsc_only, steps=len(durations), warmup=a.warmup, sizes=driver.sizes,
-             fallbacks=driver.fallbacks, rebuilds=driver.ws.rebuild_count if driver.ws else None,
+             captures=getattr(driver.ws, "captures", 0), fallbacks=driver.fallbacks, rebuilds=driver.ws.rebuild_count if driver.ws else None,
              ms_step=ms, ps_day=21600/ms, median_ms=float(np.median(durations)),
              provider_ms=float(np.mean(service[a.warmup:-1])*1000),
              centroid_T=float(centroid.T), centroid_S=float(centroid.S),
