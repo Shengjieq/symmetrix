@@ -141,12 +141,18 @@ def benchmark(sim,a):
     f=force(ring.mat.T@ring.q)
     times=[]
     samples=[]
+    def sample(i):
+        return [i,float(np.mean([r["energy"] for r in last["parts"]])),
+                float(cp.sum(ring.p**2/cp.repeat(ring.m,3))/(2*HA*ring.B))]
+    # First use of the CuPy reduction can invoke NVRTC. Include the diagnostic
+    # in warmup even when the requested warmup is shorter than its stride.
+    sample(0)
+    cp.cuda.get_current_stream().synchronize()
     for i in range(a.steps+a.warmup):
         t=perf_counter()
         f=ring.advance(f,normal,force)
         if (i+1)%20==0:
-            samples.append([i+1,float(np.mean([r["energy"] for r in last["parts"]])),
-                            float(cp.sum(ring.p**2/cp.repeat(ring.m,3))/(2*HA*ring.B))])
+            samples.append(sample(i+1))
         cp.cuda.get_current_stream().synchronize()
         times.append(1000*(perf_counter()-t))
     d=np.array(times[a.warmup:])
