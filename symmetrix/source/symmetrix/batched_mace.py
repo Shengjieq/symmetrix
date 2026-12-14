@@ -16,7 +16,7 @@ class BatchedMACE:
         if device=='cuda':
             if dtype!='float32':raise ValueError('GPU delta requires plain float32')
             if not native._kokkos_is_initialized():native._init_kokkos()
-            self.model=native.MACEKokkosFloat(str(model_file))
+            self.model=native.MACEKokkosFloat(str(model_file), scalar_residual=True)
         elif device=='cpu':
             if dtype!='float64':raise ValueError('CPU delta uses float64')
             self.model=native.MACE(str(model_file))

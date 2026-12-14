@@ -29,9 +29,9 @@ using Kokkos::TeamVectorMDRange;
 using Kokkos::View;
 
 template <typename Precision>
-MACEKokkos<Precision>::MACEKokkos(std::string filename)
+MACEKokkos<Precision>::MACEKokkos(std::string filename, bool scalar_residual)
 {
-    load_from_json(filename);
+    load_from_json(filename,scalar_residual);
 }
 
 template <typename Precision>
@@ -304,6 +304,14 @@ void MACEKokkos<Precision>::compute_first_layer(
                     Kokkos::subview(M0, Kokkos::ALL, Kokkos::make_pair((l*l+m)*num_channels, (l*l+m+1)*num_channels)),
                     Kokkos::subview(H1_weights, l, Kokkos::ALL, Kokkos::ALL), 0.0,
                     Kokkos::subview(H1, Kokkos::ALL, Kokkos::make_pair((l*l+m)*num_channels, (l*l+m+1)*num_channels)));
+        if (H1_bias.size()) {
+            const int C=num_channels;
+            auto bias=H1_bias;
+            Kokkos::parallel_for("beads/H1_residual",num_nodes*C,KOKKOS_LAMBDA(int ik){
+                int i=ik/C,k=ik%C;
+                H1(i,k)+=Precision(bias(node_types(i)*C+k));
+            });
+        }
     }
 }
 
@@ -521,6 +529,7 @@ void MACEKokkos<Precision>::compute_second_layer(
 
         auto num_channels = this->num_channels;
         auto H2 = this->H2;
+        auto residual = this->H2_bias;
         auto H2_weights_for_M0 = this->H2_weights_for_M0;
         auto M0 = this->M0;
         auto H2_weights_for_M1 = this->H2_weights_for_M1;
@@ -532,6 +541,7 @@ void MACEKokkos<Precision>::compute_second_layer(
             KOKKOS_LAMBDA (const int ik) {
                 const int i = ik / num_channels;
                 const int k = ik % num_channels;
+                if (residual.extent(0)) H2(i,k)=residual(node_types(i)*num_channels+k);
                     for (int kp=0; kp<num_channels; ++kp) {
                         H2(i,k) += H2_weights_for_M0(node_types(i),kp*num_channels+k) * M0(i,0,kp);
                     }
@@ -1105,7 +1115,7 @@ void MACEKokkos<Precision>::reverse_first_layer(
 }
 
 template <typename Precision>
-void MACEKokkos<Precision>::load_from_json(std::string filename)
+void MACEKokkos<Precision>::load_from_json(std::string filename, bool scalar_residual)
 {
     std::ifstream f(filename);
     nlohmann::json file = nlohmann::json::parse(f);
@@ -1113,7 +1123,7 @@ void MACEKokkos<Precision>::load_from_json(std::string filename)
         throw std::runtime_error(filename + " was extracted by an incompatible symmetrix version; extract it again");
     if (file.contains("model_type"))
         throw std::runtime_error(filename + " is a " + file["model_type"].get<std::string>() + " model, not a MACE model");
-    if (file.contains("H1_bias"))
+    if (!scalar_residual && (file.contains("H1_bias") || file.contains("H2_bias")))
         throw std::runtime_error("This model needs pair_style symmetrix/mace/foundation or symmetrix.experimental.MACEFoundation");
 
     // Basic model information
@@ -1127,6 +1137,28 @@ void MACEKokkos<Precision>::load_from_json(std::string filename)
     atomic_numbers = toKokkosView("atomic_numbers", file["atomic_numbers"].get<std::vector<int>>());
     atomic_energies = toKokkosView("atomic_energies", file["atomic_energies"].get<std::vector<double>>());
 
+    // The first residual contributes species-dependent constants. The exporter
+    // has already folded the first readout constant into atomic_energies.
+    if (file.contains("H1_bias") || file.contains("H2_bias")) {
+        if (!scalar_residual || num_channels!=64 || L_max!=0 || l_max!=3 ||
+            file.at("A0_scaled").get<bool>() || file.at("A1_scaled").get<bool>() ||
+            file.at("has_zbl").get<bool>())
+            throw std::invalid_argument("Unsupported residual shape for batched scalar delta");
+        auto read_bias = [&](const char* key) {
+            const auto& rows=file.at(key);
+            if (!rows.is_array() || rows.size()!=size_t(num_elements))
+                throw std::invalid_argument("Invalid residual species count");
+            std::vector<double> values;
+            for(const auto& row: rows){
+                if (!row.is_array() || row.size()!=size_t(num_channels))
+                    throw std::invalid_argument("Invalid residual channel count");
+                for(const auto& item: row)values.push_back(item.get<double>());
+            }
+            return toKokkosView(key,values);
+        };
+        H1_bias=read_bias("H1_bias");
+        H2_bias=read_bias("H2_bias");
+    }
     // ZBL
     has_zbl = file["has_zbl"].get<bool>();
     if (has_zbl)

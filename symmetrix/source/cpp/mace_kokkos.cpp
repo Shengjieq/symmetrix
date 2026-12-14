@@ -12,7 +12,7 @@ template <typename Precision>
 void bind_mace_kokkos(py::module_ &m, const char* class_name)
 {
     py::class_<MACEKokkos<Precision>>(m, class_name)
-        .def(py::init<std::string>())
+        .def(py::init<std::string,bool>(),py::arg("filename"),py::arg("scalar_residual")=false)
         .def_property_readonly("atomic_numbers",
             [] (MACEKokkos<Precision>& self) {
                 return view2vector(self.atomic_numbers);

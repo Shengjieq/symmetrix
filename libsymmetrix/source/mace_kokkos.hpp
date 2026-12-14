@@ -16,7 +16,7 @@ class MACEKokkos {
 
 public:
 
-MACEKokkos(std::string filename);
+MACEKokkos(std::string filename, bool scalar_residual=false);
 ~MACEKokkos();
 
 // Basic model information
@@ -143,6 +143,7 @@ MultilayerPerceptronKokkos readout_2;
 Kokkos::View<double*> readout_2_output;
 
 // Initializer
-void load_from_json(std::string filename);
+void load_from_json(std::string filename, bool scalar_residual=false);
+Kokkos::View<double*> H1_bias,H2_bias;
 
 };
