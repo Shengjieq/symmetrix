@@ -30,7 +30,7 @@ std::map<std::string,LSCCudaArray> MACELSCCuda::compute_batched_mesh(
     std::span<const int> types,std::span<const int> senders,std::span<const int> receivers,
     std::span<const double> vectors,std::span<const double> positions,
     std::span<const int> no,std::span<const int> eo,std::span<const double> cells,
-    double spacing,int order)
+    double spacing,int order,bool device_graph,bool many_fft)
 {
     device->active();
     if(no.size()<2 || no.size()!=eo.size() || cells.size()!=9*(no.size()-1))
@@ -45,7 +45,8 @@ std::map<std::string,LSCCudaArray> MACELSCCuda::compute_batched_mesh(
     for(int b=0;b<B;++b){
         if(no[b]<0 || no[b+1]<=no[b] || no[b+1]>N || eo[b]<0 || eo[b+1]<eo[b] || eo[b+1]>E)
             throw std::invalid_argument("LSC batch: offsets must bound nonempty systems");
-        for(int e=eo[b];e<eo[b+1];++e)
+        // The private device graph builder constructs per-bead rows by construction.
+        if(!device_graph) for(int e=eo[b];e<eo[b+1];++e)
             if(senders[e]<no[b] || senders[e]>=no[b+1] || receivers[e]<no[b] || receivers[e]>=no[b+1])
                 throw std::invalid_argument("LSC batch: inter-system edge rejected");
         std::copy_n(cells.data()+9*b,9,boxes[b].begin());
@@ -58,7 +59,10 @@ std::map<std::string,LSCCudaArray> MACELSCCuda::compute_batched_mesh(
     if(spacing!=device->batch_spacing || order!=device->batch_order){
         device->batch_meshes.clear();device->batch_spacing=spacing;device->batch_order=order;
     }
-    while(int(device->batch_meshes.size())<B)
+    bool common=many_fft && B>1 && B<=256;
+    for(int b=1;b<B && common;++b)
+        common=(boxes[b]==boxes[0] && no[b+1]-no[b]==no[1]);
+    while(int(device->batch_meshes.size())<(common?1:B))
         device->batch_meshes.push_back(std::make_unique<LSCCudaMesh>(spacing,order));
     auto stream=device->stream;
     auto dno=device->buffer<int>("batch_node_offsets",no.size());
@@ -72,7 +76,13 @@ std::map<std::string,LSCCudaArray> MACELSCCuda::compute_batched_mesh(
     device->electrostatics_hook=[&,de,ds](const LSCCudaElectrostaticsInput& in,
                                        const LSCCudaElectrostaticsOutput& out){
         if(in.num_nodes!=size_t(N))throw std::runtime_error("LSC batch: wrong hook node count");
-        for(int b=0;b<B;++b){
+        if(common){
+            auto context=in.context;context.cell=boxes[0];
+            context.pbc={true,true,true};context.mode="mixed_periodic";
+            device->batch_meshes[0]->evaluate_many(
+                {size_t(N),in.positions,in.density,std::move(context),in.stream},
+                {de,out.density_gradient,out.position_gradient,ds},B);
+        }else for(int b=0;b<B;++b){
             auto context=in.context;context.cell=boxes[b];
             context.pbc={true,true,true};context.mode="mixed_periodic";
             device->batch_meshes[b]->evaluate(
@@ -85,7 +95,15 @@ std::map<std::string,LSCCudaArray> MACELSCCuda::compute_batched_mesh(
         check(cudaGetLastError(),"reduce independent mesh results");
     };
     try{
-        compute_energy_forces(types,senders,receivers,vectors,positions,boxes[0],
+        if(device_graph){
+            prepare_graph_device(N,E,types.data(),senders.data(),receivers.data(),vectors.data());
+            compute_first_layer();
+            compute_second_layer();
+            compute_readouts();
+            evaluate_charges_device(positions.data());
+            evaluate_energy(boxes[0],{true,true,true},"mixed_periodic",{});
+            evaluate_forces(false);
+        }else compute_energy_forces(types,senders,receivers,vectors,positions,boxes[0],
                               {true,true,true},"mixed_periodic",{},false);
         const double* atom_energy=partition_node_energies();
         // Hook strain occupies the last GLOBAL term: exclude it and add each

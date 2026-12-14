@@ -128,5 +128,5 @@ LSCElectrostaticsContext MACELSCCuda::electrostatics_context(const std::array<do
 std::map<std::string,LSCCudaArray> MACELSCCuda::compute_batched_mesh(
     std::span<const int>,std::span<const int>,std::span<const int>,
     std::span<const double>,std::span<const double>,std::span<const int>,
-    std::span<const int>,std::span<const double>,double,int)
+    std::span<const int>,std::span<const double>,double,int,bool,bool)
 {throw std::runtime_error("MACELSCCuda: CUDA support is not built");}

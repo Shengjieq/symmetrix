@@ -117,6 +117,7 @@ def main():
     ms = float(durations.mean())
     r = dict(state=a.state, mode=a.mode, method=a.method, batch=a.batch,
              lsc_only=a.lsc_only, steps=len(durations), warmup=a.warmup, sizes=driver.sizes,
+             fallbacks=driver.fallbacks, rebuilds=driver.ws.rebuild_count if driver.ws else None,
              ms_step=ms, ps_day=21600/ms, median_ms=float(np.median(durations)),
              provider_ms=float(np.mean(service[a.warmup:-1])*1000),
              centroid_T=float(centroid.T), centroid_S=float(centroid.S),
@@ -128,4 +129,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

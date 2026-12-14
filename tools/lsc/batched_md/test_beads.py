@@ -125,3 +125,52 @@ def test_wall(provider):
     print("force_ms",np.median(times[3:]))
     Path("force.json").write_text(json.dumps(times))
 
+
+
+def test_lists(provider, scalar):
+    if provider.ws is None:
+        return
+    a=read(v/"associated.xyz")
+    x=np.tile(a.positions,(2,1,1))
+    h=np.tile(a.cell.array,(2,1,1))
+    provider.physical(x,h)
+    n=provider.ws.rebuild_count
+    x[0,4]+=h[0,1]
+    provider.physical(x,h)
+    assert provider.ws.rebuild_count == n + int(provider.skin == 0.)
+    if 0. < provider.skin <= .6:
+        # Translate one entire bead. A large nonaffine shift must rebuild.
+        x[1,:,2] += .35
+        provider.physical(x,h)
+        assert provider.ws.rebuild_count == n + 1
+    assert provider.fallbacks == 0
+    h[:,1,0]=.21
+    out=provider.physical(x,h)
+    assert provider.fallbacks == 1
+    check(out[0],single(scalar,x[0],h[0]),h[0])
+
+
+def test_charge_conservation(provider, scalar):
+    # Compare every atom, and the physical polarization from the conservative
+    # transfers. A raw sum of wrapped position * partial charge can jump by a cell.
+    a=read(v/"associated.xyz")
+    x=a.positions+np.random.default_rng(83).normal(0,.014,(4,384,3))
+    h=np.tile(a.cell.array,(4,1,1))
+    def sources(p):
+        r=p.base.model.download_charges(False)
+        return tuple(np.array(r[k],copy=True) for k in ("partial_charges","partial_dipoles","dipole"))
+    q,mu,polar=[],[],[]
+    for i in range(4):
+        single(scalar,x[i],h[i])
+        c,d,w=sources(scalar)
+        q.append(c)
+        mu.append(d)
+        polar.append(w)
+    provider.physical(x,h)
+    c,d,w=sources(provider)
+    c=c.reshape(4,-1)
+    np.testing.assert_allclose(c,q,atol=2e-6,rtol=1e-5,equal_nan=False)
+    np.testing.assert_allclose(c.sum(1),0.,atol=2e-6,rtol=0)
+    np.testing.assert_allclose(d.reshape(4,-1,3),mu,atol=3e-5,rtol=0,equal_nan=False)
+    np.testing.assert_allclose(w,np.sum(polar,axis=0),atol=3e-5,rtol=0,equal_nan=False)
+    print("CHARGE",np.max(abs(c-q)),np.max(abs(c.sum(1))),np.max(abs(w-np.sum(polar,axis=0))))

@@ -23,6 +23,8 @@ public:
     void evaluate_energy(const LSCCudaElectrostaticsInput&,double* energy,double* density_gradient);
     // Full positive gradients; output buffers are filled on input.stream.
     void evaluate(const LSCCudaElectrostaticsInput&,const LSCCudaElectrostaticsOutput&);
+    // Equal-sized, equal-cell beads. num_nodes is the total across beads.
+    void evaluate_many(const LSCCudaElectrostaticsInput&,const LSCCudaElectrostaticsOutput&,int batches);
     LSCElectrostaticsResult evaluate(const MACELSC& model,std::span<const double> positions,
         std::span<const double> density,const std::array<double,9>& cell,
         const std::array<bool,3>& pbc,const std::string& mode="auto");
@@ -34,5 +36,5 @@ private:
     struct Workspace;
     std::unique_ptr<Workspace> workspace;
     void evaluate_impl(const LSCCudaElectrostaticsInput&,double* energy,double* density_gradient,
-        double* position_gradient=nullptr,double* strain_derivative=nullptr);
+        double* position_gradient=nullptr,double* strain_derivative=nullptr,int batches=1);
 };

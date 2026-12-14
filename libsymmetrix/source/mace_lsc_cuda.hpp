@@ -189,7 +189,8 @@ public:
         std::span<const int> types,std::span<const int> senders,std::span<const int> receivers,
         std::span<const double> vectors,std::span<const double> positions,
         std::span<const int> node_offsets,std::span<const int> edge_offsets,
-        std::span<const double> cells,double spacing=.7,int order=8);
+        std::span<const double> cells,double spacing=.7,int order=8,
+        bool device_graph=false, bool many_fft=false);
     size_t sgemm_calls() const;
     size_t tensor_core_gemm_calls() const;
     size_t workspace_bytes() const;

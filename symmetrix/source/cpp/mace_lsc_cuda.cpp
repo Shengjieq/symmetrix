@@ -7,6 +7,12 @@
 #include "mace_lsc_graph_input.hpp"
 #include "mace_lsc_stages_bindings.hpp"
 
+#if defined(SYMMETRIX_KOKKOS)
+#include <Kokkos_Core.hpp>
+#ifdef KOKKOS_ENABLE_CUDA
+#include "mace_lsc_beads.hpp"
+#endif
+#endif
 namespace py=pybind11;
 namespace {
 py::array numpy(const LSCCudaArray& array)
@@ -60,6 +66,29 @@ void bind_mace_lsc_cuda(py::module_& m)
     },py::arg("filename"),py::arg("precision")="float32");
     auto cls=py::class_<MACELSCCuda>(m,"MACELSCCuda","Native LSC CUDA energy, charge transfers, dipoles, analytic forces and stress.");
     lsc_binding::bind_stages(cls);
+#if defined(SYMMETRIX_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
+    py::class_<LSCBeadWorkspace>(m,"LSCBeadWorkspace")
+        .def(py::init<>())
+        .def_property_readonly("rebuild_count",&LSCBeadWorkspace::rebuild_count)
+        .def("compute",[](LSCBeadWorkspace& ws,MACELSCCuda& self,py::object correction,
+                        const py::array& positions,const py::array& cells,const py::array& ltypes,
+                        const py::array& dtypes,double skin,double dmin,double spacing,int order,bool many_fft){
+            if(!Kokkos::is_initialized())throw std::runtime_error("Initialize Kokkos first");
+            if(positions.ndim()!=3 || positions.shape(2)!=3 || positions.shape(1)>1024 ||
+               positions.shape(0)>256 || cells.ndim()!=3 || cells.shape(1)!=3 || cells.shape(2)!=3 ||
+               positions.shape(0)!=cells.shape(0))throw std::invalid_argument("Expected x[B,N,3] and cells[B,3,3]");
+            auto x=lsc_binding::real_array(positions,"positions");
+            auto h=lsc_binding::real_array(cells,"cells");
+            auto lt=lsc_binding::indices(ltypes,"LSC species");
+            auto dt=lsc_binding::indices(dtypes,"delta species");
+            auto delta=correction.is_none()?nullptr:correction.cast<MACEKokkos<float>*>();
+            std::map<std::string,LSCCudaArray> result;
+            {py::gil_scoped_release release;
+             result=ws.compute(self,delta,x.shape(0),x.shape(1),x.data(),h.data(),lt,dt,
+                               skin,dmin,spacing,order,many_fft);}
+            return arrays(result);
+        });
+#endif
     cls.def("compute_batched_mesh",[](MACELSCCuda& self,const py::array& types,
         const py::array& edges,const py::array& vectors,const py::array& positions,
         const py::array& node_offsets,const py::array& edge_offsets,const py::array& cells,

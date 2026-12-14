@@ -73,6 +73,9 @@ __global__ void spline_modulus(Grid g,double* mod) {
 }
 __global__ void spread(size_t work,Grid g,const double* rho,const int* base,const double* theta,cufftDoubleComplex* data) {
     size_t slot=blockIdx.x*blockDim.x+threadIdx.x;if(slot>=work)return;
+    size_t b=blockIdx.y,n=work/(g.order*g.order);
+    data+=b*g.shape[0]*g.shape[1]*g.shape[2];
+    rho+=4*b*n; base+=3*b*n; theta+=9*b*n*g.order;
     int P=g.order,i=slot/(P*P),z=slot/P%P,y=slot%P;
     double c=g.a0*rho[4*size_t(i)],m[3]={g.a1*rho[4*size_t(i)+3],g.a1*rho[4*size_t(i)+1],g.a1*rho[4*size_t(i)+2]},mu[3]={};
     for(int d=0;d<3;++d)for(int a=0;a<3;++a)mu[d]+=g.J[3*d+a]*m[a];
@@ -96,6 +99,10 @@ struct AddStrain {
 };
 __global__ void convolve(int points,Grid g,const double* mod,cufftDoubleComplex* data,
     double* energy,double* strain_terms,int stride) {
+    size_t b=blockIdx.y;
+    data+=b*points;
+    energy+=b*(points+stride-gridDim.x);
+    if(strain_terms)strain_terms+=9*b*stride;
     using Reduce=cub::BlockReduce<Strain9,128>;
     __shared__ typename Reduce::TempStorage storage;
     int slot=blockIdx.x*blockDim.x+threadIdx.x;Strain9 value{};
@@ -117,6 +124,11 @@ __global__ void convolve(int points,Grid g,const double* mod,cufftDoubleComplex*
 }
 __global__ void gather(int N,Grid g,const cufftDoubleComplex* data,const int* base,const double* theta,
     const double* rho,double* dr,double* self_terms,double* dx,double* strain_terms,int stride,int blocks) {
+    size_t b=blockIdx.y,offset=b*N,points=size_t(g.shape[0])*g.shape[1]*g.shape[2];
+    data+=b*points; base+=3*offset; theta+=9*offset*g.order;
+    rho+=4*offset; dr+=4*offset; self_terms+=b*(points+N);
+    if(dx)dx+=3*offset;
+    if(strain_terms)strain_terms+=9*b*stride;
     int i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=N)return;
     int P=g.order;const auto tx=theta+size_t(i)*9*P,ty=tx+3*P,tz=ty+3*P;
     double q=0,grad[3]={},Hu[3][3]={};
@@ -147,6 +159,22 @@ __global__ void gather(int N,Grid g,const cufftDoubleComplex* data,const int* ba
         correction-=.5*density*density*g.self[a];dr[4*size_t(i)+a]-=density*g.self[a];}
     self_terms[i]=correction;
 }
+// The energy includes both reciprocal and self terms. There is no reduction
+// across beads here, even for repeated or nearly identical positions.
+__global__ void bead_totals(int nterms,int stride,const double* terms,const double* strain,
+                            double* energy,double* ds){
+    using Sum=cub::BlockReduce<double,256>;
+    __shared__ typename Sum::TempStorage mem;
+    int d=blockIdx.x,b=blockIdx.y,count=d?stride:nterms;
+    const double* values=d?strain+(size_t(b)*9+d-1)*stride:terms+size_t(b)*nterms;
+    double value=0;
+    for(int i=threadIdx.x;i<count;i+=blockDim.x)value+=values[i];
+    double result=Sum(mem).Sum(value);
+    if(threadIdx.x==0){
+        if(d)ds[b*9+d-1]=result;
+        else energy[b]=result;
+    }
+}
 __global__ void total_energy(const double* components,double* energy) {if(threadIdx.x==0)*energy=components[0]+components[1];}
 } // namespace
 
@@ -158,6 +186,7 @@ struct LSCCudaMesh::Workspace {
     bool used=false;
     std::array<int,3> shape{};
     cufftHandle plan=0;
+    int nbatch=0;
     std::map<std::string,Allocation> arrays;
     explicit Workspace(int device):device_id(device){check(cudaStreamCreateWithFlags(&diagnostic_stream,cudaStreamNonBlocking),"create diagnostic stream");}
     void active(){check(cudaSetDevice(device_id),"select mesh device");}
@@ -172,8 +201,11 @@ struct LSCCudaMesh::Workspace {
         size_t bytes=count*sizeof(T);if(bytes>a.capacity){wait();if(a.pointer)check(cudaFree(a.pointer),"free mesh buffer");a.pointer=nullptr;a.capacity=0;
             check(cudaMalloc(&a.pointer,bytes),"allocate mesh buffer");a.capacity=bytes;}
         return static_cast<T*>(a.pointer);}
-    void configure(const std::array<int,3>& dims){if(shape==dims && plan)return;wait();if(plan){fft_check(cufftDestroy(plan),"destroy FFT plan");plan=0;}
-        fft_check(cufftPlan3d(&plan,dims[2],dims[1],dims[0],CUFFT_Z2Z),"create FFT plan");shape=dims;}
+    void configure(const std::array<int,3>& dims,int count){if(shape==dims && nbatch==count && plan)return;wait();if(plan){fft_check(cufftDestroy(plan),"destroy FFT plan");plan=0;}
+        int n[3]={dims[2],dims[1],dims[0]}, dist=dims[0]*dims[1]*dims[2];
+        if(count==1)fft_check(cufftPlan3d(&plan,n[0],n[1],n[2],CUFFT_Z2Z),"create FFT plan");
+        else fft_check(cufftPlanMany(&plan,3,n,n,1,dist,n,1,dist,CUFFT_Z2Z,count),"create batched FFT plan");
+        shape=dims; nbatch=count;}
     void sum(const double* input,double* output,int count,cudaStream_t stream){if(!count){check(cudaMemsetAsync(output,0,sizeof(double),stream),"clear empty sum");return;}
         size_t bytes=0;check(cub::DeviceReduce::Sum(nullptr,bytes,input,output,count,stream),"size mesh reduction");
         auto temp=buffer<char>("reduce_temp",bytes);check(cub::DeviceReduce::Sum(temp,bytes,input,output,count,stream),"reduce mesh terms");}
@@ -194,29 +226,40 @@ void LSCCudaMesh::evaluate(const LSCCudaElectrostaticsInput& input,const LSCCuda
     std::lock_guard<std::mutex> lock(workspace->mutex);
     evaluate_impl(input,output.energy,output.density_gradient,output.position_gradient,output.strain_derivative);
 }
-void LSCCudaMesh::evaluate_impl(const LSCCudaElectrostaticsInput& input,double* energy,double* dr,double* dx,double* ds){
+void LSCCudaMesh::evaluate_many(const LSCCudaElectrostaticsInput& in,const LSCCudaElectrostaticsOutput& out,int B){
+    lsc_mesh::require(B>0 && B<=256 && in.num_nodes && in.num_nodes%B==0,"invalid mesh batch");
+    lsc_mesh::require(out.strain_derivative && out.position_gradient,"missing derivative buffers");
+    std::lock_guard<std::mutex> lock(workspace->mutex);
+    evaluate_impl(in,out.energy,out.density_gradient,out.position_gradient,out.strain_derivative,B);
+}
+void LSCCudaMesh::evaluate_impl(const LSCCudaElectrostaticsInput& input,double* energy,double* dr,double* dx,double* ds,int B){
     lsc_mesh::require(input.num_nodes<=size_t(std::numeric_limits<int>::max()/100),"too many atoms");
     lsc_mesh::require(energy && (!input.num_nodes || (input.positions && input.density && dr)),"missing device buffers");
     auto g=lsc_mesh::geometry(input.context,spacing,order);auto p=grid_parameters(g,input.context.parameters,order);
-    const int N=int(input.num_nodes),points=g.shape[0]*g.shape[1]*g.shape[2];auto stream=input.stream;
-    workspace->begin(stream);bool changed=workspace->shape!=g.shape || !workspace->plan;
-    workspace->configure(g.shape);if(changed)++plan_generation;grid_shape=g.shape;
-    auto data=workspace->buffer<cufftDoubleComplex>("grid",points);
-    auto theta=workspace->buffer<double>("theta",size_t(N)*9*order);auto base=workspace->buffer<int>("base",size_t(N)*3);
+    const int N=int(input.num_nodes)/B,points=g.shape[0]*g.shape[1]*g.shape[2];auto stream=input.stream;
+    workspace->begin(stream);bool changed=workspace->shape!=g.shape || workspace->nbatch!=B || !workspace->plan;
+    workspace->configure(g.shape,B);if(changed)++plan_generation;grid_shape=g.shape;
+    auto data=workspace->buffer<cufftDoubleComplex>("grid",size_t(B)*points);
+    auto theta=workspace->buffer<double>("theta",size_t(B)*N*9*order);auto base=workspace->buffer<int>("base",size_t(B)*N*3);
     auto mod=workspace->buffer<double>("bsmod",g.shape[0]+g.shape[1]+g.shape[2]);
-    auto terms=workspace->buffer<double>("energy_terms",size_t(points)+N);auto components=workspace->buffer<double>("components",2);
+    auto terms=workspace->buffer<double>("energy_terms",size_t(B)*(size_t(points)+N));auto components=workspace->buffer<double>("components",2);
     const int blocks=(points+127)/128,stride=blocks+N;
-    auto strain_terms=ds?workspace->buffer<double>("strain_terms",size_t(stride)*9):nullptr;
-    check(cudaMemsetAsync(data,0,size_t(points)*sizeof(cufftDoubleComplex),stream),"clear mesh");
+    auto strain_terms=ds?workspace->buffer<double>("strain_terms",size_t(B)*stride*9):nullptr;
+    check(cudaMemsetAsync(data,0,size_t(B)*points*sizeof(cufftDoubleComplex),stream),"clear mesh");
     if(changed)spline_modulus<<<(g.shape[0]+g.shape[1]+g.shape[2]+127)/128,128,0,stream>>>(p,mod);
-    if(N){particles<<<(N+127)/128,128,0,stream>>>(N,p,input.positions,base,theta);
-        size_t work=size_t(N)*order*order;spread<<<(work+127)/128,128,0,stream>>>(work,p,input.density,base,theta,data);}
+    if(N){particles<<<(N*B+127)/128,128,0,stream>>>(N*B,p,input.positions,base,theta);
+        size_t work=size_t(N)*order*order;spread<<<dim3((work+127)/128,B),128,0,stream>>>(work,p,input.density,base,theta,data);}
     fft_check(cufftSetStream(workspace->plan,stream),"set FFT stream");
     fft_check(cufftExecZ2Z(workspace->plan,data,data,CUFFT_FORWARD),"forward FFT");
-    convolve<<<blocks,128,0,stream>>>(points,p,mod,data,terms,strain_terms,stride);
+    convolve<<<dim3(blocks,B),128,0,stream>>>(points,p,mod,data,terms,strain_terms,stride);
     fft_check(cufftExecZ2Z(workspace->plan,data,data,CUFFT_INVERSE),"inverse FFT");
-    if(N)gather<<<(N+127)/128,128,0,stream>>>(N,p,data,base,theta,input.density,dr,terms+points,dx,strain_terms,stride,blocks);
+    if(N)gather<<<dim3((N+127)/128,B),128,0,stream>>>(N,p,data,base,theta,input.density,dr,terms+points,dx,strain_terms,stride,blocks);
     check(cudaGetLastError(),"launch mesh energy/potential kernels");
+    if(B>1){
+        bead_totals<<<dim3(10,B),256,0,stream>>>(points+N,stride,terms,strain_terms,energy,ds);
+        check(cudaGetLastError(),"reduce independent bead energies and strains");
+        return;
+    }
     workspace->sum(terms,components,points,stream);workspace->sum(terms+points,components+1,N,stream);
     if(ds)for(int ab=0;ab<9;++ab)workspace->sum(strain_terms+size_t(ab)*stride,ds+ab,stride,stream);
     total_energy<<<1,32,0,stream>>>(components,energy);check(cudaGetLastError(),"assemble mesh energy");
