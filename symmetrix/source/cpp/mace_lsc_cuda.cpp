@@ -69,6 +69,8 @@ void bind_mace_lsc_cuda(py::module_& m)
 #if defined(SYMMETRIX_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
     py::class_<LSCBeadWorkspace>(m,"LSCBeadWorkspace")
         .def(py::init<>())
+        .def("use_foundation_delta",&LSCBeadWorkspace::use_foundation_delta)
+        .def_property_readonly("captures",&LSCBeadWorkspace::captures)
         .def_property_readonly("rebuild_count",&LSCBeadWorkspace::rebuild_count)
         .def("compute",[](LSCBeadWorkspace& ws,MACELSCCuda& self,py::object correction,
                         const py::array& positions,const py::array& cells,const py::array& ltypes,

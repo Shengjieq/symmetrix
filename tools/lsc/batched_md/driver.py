@@ -26,7 +26,7 @@ class SymmetrixBeads:
         self.skin = float(skin)
         self.fallbacks = 0
         self.ws = None
-        if method not in ("port", "graph", "shared", "mesh", "full"):
+        if method not in ("port", "graph", "shared", "mesh", "full", "compact", "capture"):
             raise ValueError(method)
         self.delta = BatchedMACE(delta, dtype="float32") if delta else None
         self.base = BatchedMACELSC(baseline, "float32", float(mesh_spacing), int(mesh_order))
@@ -36,11 +36,13 @@ class SymmetrixBeads:
             if not native._kokkos_is_initialized():
                 native._init_kokkos()
             self.ws = native.LSCBeadWorkspace()
+            if method in ("compact", "capture") and delta:
+                self.ws.use_foundation_delta(str(delta), method == "capture")
 
     def physical(self, x, h):
         if self.ws is not None:
             n, b = len(self.z), len(x)
-            shared = self.delta if self.method in ("shared", "full") else None
+            shared = self.delta if self.method in ("shared", "full", "compact", "capture") else None
             cut = max(self.base.model.r_cut, shared.model.r_cut if shared else 0)
             h = np.asarray(h)
             if (1 < n <= 1024 and 0 < b <= 256 and
@@ -51,7 +53,7 @@ class SymmetrixBeads:
                     np.tile(self.base.types[self.z], b),
                     np.tile(shared.types[self.z], b) if shared else np.empty(0, np.int32),
                     self.skin, shared.r_min if shared else 0.,
-                    self.base.mesh_spacing, self.base.mesh_order, self.method in ("mesh", "full"))
+                    self.base.mesh_spacing, self.base.mesh_order, self.method in ("mesh", "full", "compact", "capture"))
                 y = [dict(energy=float(result["energies"][i]),
                           forces=result["forces"][n*i:n*(i+1)], virial=result["virials"][i])
                      for i in range(b)]

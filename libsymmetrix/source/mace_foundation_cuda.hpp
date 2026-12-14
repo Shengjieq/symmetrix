@@ -104,7 +104,7 @@ struct Weight {
     int shift = 0;
 };
 
-MACEFoundationCuda(const std::string& filename, const std::string& prefix);
+MACEFoundationCuda(const std::string& filename, const std::string& prefix, bool bead_delta=false);
 ~MACEFoundationCuda();
 
 // Basic model information
@@ -207,7 +207,7 @@ void products();
 void set_weight(Weight&, const std::vector<Precision>&, const std::vector<std::array<long, 3>>&);
 
 // Initializer
-void load(const std::string&, const std::string&);
+void load(const std::string&, const std::string&, bool bead_delta=false);
 
 };
 
@@ -1209,9 +1209,9 @@ void spline(const std::vector<double>& v, const std::vector<double>& d, double h
 }  // namespace
 
 template <class Precision, bool mixed>
-MACEFoundationCuda<Precision, mixed>::MACEFoundationCuda(const std::string& filename, const std::string& prefix)
+MACEFoundationCuda<Precision, mixed>::MACEFoundationCuda(const std::string& filename, const std::string& prefix, bool bead_delta)
 {
-    load(filename, prefix);
+    load(filename, prefix, bead_delta);
 }
 
 template <class Precision, bool mixed>
@@ -1604,7 +1604,7 @@ void MACEFoundationCuda<Precision, mixed>::products()
 
 
 template <class Precision, bool mixed>
-void MACEFoundationCuda<Precision, mixed>::load(const std::string& filename, const std::string& prefix)
+void MACEFoundationCuda<Precision, mixed>::load(const std::string& filename, const std::string& prefix, bool bead_delta)
 {
     int device;
     CHECK(cudaGetDevice(&device));
@@ -1636,7 +1636,14 @@ void MACEFoundationCuda<Precision, mixed>::load(const std::string& filename, con
     int num_paths = 0;
     int num_e[4] = {};
     int width[4] = {};
-    if (js.at("l_max") != 3 or not with_preset(C, L_max, CN, [&](auto s) {
+    // This opt-in is local to the bead evaluator. Do not change pair-style presets.
+    auto select_shape = [&](auto f) {
+        if (!bead_delta) return with_preset(C, L_max, CN, f);
+        if (C != 64 || CN != 64 || L_max != 0) return false;
+        f(Shape<64, 0>{});
+        return true;
+    };
+    if (js.at("l_max") != 3 or not select_shape([&](auto s) {
                 using Sh = decltype(s);
                 {
                     const auto l = js.at("Phi1_l").get<std::vector<int>>();

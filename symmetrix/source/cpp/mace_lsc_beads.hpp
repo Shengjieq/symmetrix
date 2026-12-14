@@ -2,6 +2,7 @@
 // Small, equal-size orthorhombic cells on one CUDA device. Each row only scans
 // atoms in its own bead. A skin is a candidate radius, never a potential cutoff.
 #include "mace_kokkos.hpp"
+#include "mace_lsc_delta64.cuh"
 #include <cmath>
 #include <numeric>
 #include <algorithm>
@@ -12,6 +13,8 @@ class LSCBeadWorkspace {
     View<double> x, box, edge, r, forces, summaries;
     View<int> types, candidates, available, count, start, ii, jj, jt;
     View<double> reference, refbox;
+    std::unique_ptr<lsc_delta64::Delta> fast;
+    View<double> fast_pf,fast_en;
     int old_B=0, old_N=0;
     double old_radius=0;
     int rebuilds=0;
@@ -117,7 +120,10 @@ public:
         Kokkos::fence();
         return E;
     }
-public:
+    void use_foundation_delta(const std::string& path,bool capture){
+        fast=std::make_unique<lsc_delta64::Delta>(path,capture);
+    }
+    int captures()const{return fast?fast->captures:0;}
     int rebuild_count()const{return rebuilds;}
     std::map<std::string,LSCCudaArray> compute(MACELSCCuda& model, MACEKokkos<float>* delta,
             int B,int N,const double* pos,const double* cells,
@@ -154,18 +160,26 @@ public:
             {cells,9*size_t(B)},spacing,order,true,many_fft);
         if(delta){
             int nd=filter(B,N,delta->r_cut,dmin,dtypes);
-            add_delta(*delta,B,N,nd,z);
+            if(fast){
+                if(fast->net.r_cut!=delta->r_cut)throw std::invalid_argument("Delta cutoff mismatch");
+                ensure(fast_pf,3*size_t(nd));ensure(fast_en,M);
+                fast->run(dtypes,nd,start.data(),jj.data(),edge.data(),r.data(),fast_en.data(),fast_pf.data());
+                sum_delta(B,N,nd,fast_pf,fast_en,z);
+            }else add_delta(*delta,B,N,nd,z);
         }
         return z;
     }
-public:
     void add_delta(MACEKokkos<float>& model,int B,int N,int E,std::map<std::string,LSCCudaArray>& z){
         int M=B*N;
         auto slice=[](auto a,int n){return Kokkos::subview(a,std::make_pair(0,n));};
         model.compute_node_energies_forces(M,slice(types,M),slice(count,M),slice(jj,E),slice(jt,E),
                                            slice(edge,3*E),slice(r,E));
+        sum_delta(B,N,E,model.node_forces,model.node_energies,z);
+    }
+    void sum_delta(int B,int N,int E,View<double> pf,View<double> en,std::map<std::string,LSCCudaArray>& z){
+        int M=B*N;
         ensure(forces,3*M);ensure(summaries,10*B);
-        auto f=forces,s=summaries,pf=model.node_forces,en=model.node_energies,v=edge;
+        auto f=forces,s=summaries,v=edge;
         auto j=jj,i=ii,off=start;
         Kokkos::deep_copy(f,0.);
         Kokkos::parallel_for("beads/delta_forces",E,KOKKOS_LAMBDA(int k){
@@ -186,6 +200,7 @@ public:
             },sum);
             Kokkos::single(Kokkos::PerTeam(team),[&](){s(slot)=sum;});
         });
+        auto slice=[](auto a,int n){return Kokkos::subview(a,std::make_pair(0,n));};
         auto fh=Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(),slice(f,3*M));
         auto sh=Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(),slice(s,10*B));
         auto& ef=std::get<std::vector<double>>(z.at("forces").values);
@@ -198,4 +213,3 @@ public:
         }
     }
 };
-
