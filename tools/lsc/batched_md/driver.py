@@ -1,4 +1,4 @@
-"""In-process i-PI 3.3.1 force provider for neutral periodic LSC + optional delta."""
+"""In-process i-PI 3.3.1 force provider for periodic short-range MACE or LSC + optional delta."""
 from collections import Counter
 from time import perf_counter
 import numpy as np
@@ -12,10 +12,15 @@ ANG = unit_to_internal("length", "angstrom", 1.)
 
 
 class SymmetrixBeads:
-    def __init__(self, baseline, template, delta=None, method="port", skin=0.,
-                 mesh_spacing=0.7, mesh_order=8, verbosity=0):
-        from symmetrix.batched_lsc import BatchedMACELSC
+    def __init__(self, baseline=None, template=None, delta=None, method="port", skin=0.,
+                 mesh_spacing=0.7, mesh_order=8, verbosity=0, mace=None):
         from symmetrix.batched_mace import BatchedMACE
+        if (mace is None) == (baseline is None):
+            raise ValueError("Pass exactly one standalone mace or LSC baseline export")
+        if mace is not None and (delta is not None or method not in ("port", "foundation") or float(skin) != 0.):
+            raise ValueError("Standalone MACE requires port or foundation, zero skin and no delta")
+        if template is None:
+            raise ValueError("A template is required for species and atom order")
         a = read(template)
         if not a.pbc.all() or np.any(a.info.get("external_field", 0.)):
             raise ValueError("Require full periodicity and zero external field")
@@ -26,6 +31,18 @@ class SymmetrixBeads:
         self.skin = float(skin)
         self.fallbacks = 0
         self.ws = None
+        if mace is not None:
+            # BatchedMACE offsets the atom indices of every periodic graph.
+            # The existing host path below then returns one E, F and W per bead.
+            self.delta = None
+            if method == "foundation":
+                from symmetrix._mace_foundation import MACEFoundation
+                self.base = MACEFoundation(str(mace), device="cuda", dtype="float32", skin=0.)
+            else:
+                self.base = BatchedMACE(mace, dtype="float32")
+            return
+
+        from symmetrix.batched_lsc import BatchedMACELSC
         if method not in ("port", "graph", "shared", "mesh", "full", "compact", "capture"):
             raise ValueError(method)
         self.delta = BatchedMACE(delta, dtype="float32") if delta else None
@@ -40,6 +57,12 @@ class SymmetrixBeads:
                 self.ws.use_foundation_delta(str(delta), method == "capture")
 
     def physical(self, x, h):
+        if self.method == "foundation":
+            # CUDA returns [energy, xx, yy, zz, xy, xz, yz] in eV.
+            values, forces = self.base.compute_beads(x, self.z, h)
+            virials = values[:, [[1, 4, 5], [4, 2, 6], [5, 6, 3]]]
+            return [dict(energy=float(values[i, 0]), forces=forces[i], virial=virials[i])
+                    for i in range(len(x))]
         if self.ws is not None:
             n, b = len(self.z), len(x)
             shared = self.delta if self.method in ("shared", "full", "compact", "capture") else None

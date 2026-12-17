@@ -195,6 +195,22 @@ PYBIND11_MODULE(_mace_foundation, m)
 #endif
              }),
              py::arg("model_file"), py::arg("device") = "cuda", py::arg("dtype") = "float64", py::arg("skin") = 1.0)
+        .def("compute_beads", [](Evaluator& self, Array<double> x, Array<int> numbers,
+                                 Array<double> cells) {
+            if (x.ndim() != 3 || x.shape(2) != 3 || x.shape(0) < 1 || x.shape(0) > 256 ||
+                x.shape(1) < 1 || x.shape(1) > 1024 || numbers.ndim() != 1 ||
+                numbers.size() != x.shape(1) || cells.ndim() != 3 ||
+                cells.shape(0) != x.shape(0) || cells.shape(1) != 3 || cells.shape(2) != 3)
+                throw std::invalid_argument("Expected positions[B,N,3], numbers[N], cells[B,3,3], B<=256, N<=1024");
+            const int b = int(x.shape(0)), n = int(x.shape(1));
+            Array<double> forces({b, n, 3}), summary({b, 7});
+            {
+                py::gil_scoped_release release;
+                self.compute_beads(b, n, x.data(), numbers.data(), cells.data(),
+                                   forces.mutable_data(), summary.mutable_data());
+            }
+            return py::make_tuple(summary, forces);
+        }, py::arg("x"), py::arg("numbers"), py::arg("cells"))
         .def("compute",
              [](Evaluator& self, Array<double> x, Array<int> numbers, Array<double> cell,
                 Array<bool> pbc, bool energies) {

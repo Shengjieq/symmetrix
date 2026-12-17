@@ -1,6 +1,8 @@
-# Batched, unbiased i-PI dynamics with LSC-MACE
+# Batched, unbiased i-PI dynamics with LSC and short-range MACE
 
-This is a one-GPU example for Gen-5 water using the custom FFDirect interface in i-PI 3.3.1. i-PI evolves the ring polymer. One Symmetrix call returns the physical energies, forces and potential virials for up to 32 independent bead geometries. There are 384 atoms per bead and 12,288 atom instances per full call. Do not concatenate these into one periodic box. The neural graph is disconnected and each bead has its own electrostatic field. i-PI alone applies the springs and thermostat.
+For regular MACE, see [Standalone short-range MACE](#standalone-short-range-mace).
+
+The original setup is a one-GPU example for Gen-5 water using the custom FFDirect interface in i-PI 3.3.1. i-PI evolves the ring polymer. One Symmetrix call returns the physical energies, forces and potential virials for up to 32 independent bead geometries. There are 384 atoms per bead and 12,288 atom instances per full call. Do not concatenate these into one periodic box. The neural graph is disconnected and each bead has its own electrostatic field. i-PI alone applies the springs and thermostat.
 
 ## Implementation sequence
 
@@ -51,3 +53,64 @@ python -m pytest -qs "$DEV/test_beads.py" -k evolved
 ```
 
 The checks use 1e-6 eV per atom for energy, an absolute tolerance of 8e-5 eV/Å with relative tolerance 1e-4 for force, and 5e-7 eV/Å³ with relative tolerance 1e-4 for stress. The upper triangle of the potential virial is used for i-PI snapshots. Atomic charge tolerances are 2e-6 e absolute and 1e-5 relative. The diagnostic dipole check compares the whole disconnected batch with the sum of scalar physical polarizations to 3e-5 eÅ. The native scalar path can have tiny floating-point variation on repeat evaluation.
+
+## Standalone short-range MACE
+
+Use an exported short-range MACE JSON as the entire potential. A difference model
+trained as a correction needs its baseline and should stay on the LSC plus delta
+path. The short-range driver evaluates neither Coulomb nor a dispersion add-back.
+The word `foundation` selects the optimized CUDA evaluator. It does not change
+the input weights or require a pretrained foundation model.
+
+Use the standard CUDA Python build from this branch. Set `DEV` to the directory
+containing this file and `INPUTS` to the original i-PI templates. Convert a
+trusted H/O training checkpoint once in the MACE environment.
+
+```bash
+python -m symmetrix.cli.extract_mace --model /path/to/water.model \
+  --chemical-symbols H O --num-spline-points 4096 --r-min 0.5 \
+  --output "$PWD/water.json"
+export SHORT_MODEL="$PWD/water.json"
+mkdir nvt trpmd
+(cd nvt && python "$DEV/run.py" --mace "$SHORT_MODEL" --method foundation \
+  --inputs "$INPUTS" --state associated --mode nvt --beads 32 --batch 32 \
+  --warmup 8 --steps 60 --record)
+(cd trpmd && python "$DEV/run.py" --mace "$SHORT_MODEL" --method foundation \
+  --inputs "$INPUTS" --state associated --mode trpmd --beads 32 --batch 32 \
+  --warmup 8 --steps 60 --record --restart ../nvt/RESTART)
+```
+
+For an NPT check choose `--mode npt`. These short checks do not establish
+equilibrium. TRPMD samples used for correlation functions need equilibrated starts.
+The optional GPU integrator in ring.py remains specific to LSC.
+
+i-PI 3.3.1 uses an in-process FFDirect force field. It loads the custom driver
+from driver.py. On each request the driver converts the cells and coordinates
+from bohr to Å and transposes the cells into row-vector convention. Symmetrix
+evaluates all graphs in that request and returns separate energies, forces and
+symmetric virials for i-PI in atomic units. The PILE thermostat, integrator,
+barostat and random stream belong to i-PI. There is no socket or LAMMPS process.
+
+* `--beads` changes the simulated polymer. `--batch` controls the number of
+  structures sent per call. Leave it out to batch the entire polymer. Set
+  `--batch 1` for a scalar comparison with the same potential and kernel.
+* `--structure` overrides the template positions, species, masses and periodic
+  cell for size tests. The template still supplies the dynamics settings.
+  Reuse a restart only with its matching structure, bead count and atom order.
+* `--method foundation` accepts FP32 CUDA foundation presets. The dense GPU
+  search is for small cells with at most 1024 atoms, at most 256 beads per
+  call, a shared species order, and diagonal cells longer than twice the cutoff.
+  Neighbors never cross between beads. The virial uses the minimum-image edge
+  vectors and is accumulated per bead after mapping sorted rows to atoms.
+* `--method port` uses the generic Kokkos MACE evaluator with a CPU-built
+  graph for each periodic cell. This is a separate backend with its own
+  architecture checks. Neither path turns an unsupported LSC into local MACE.
+
+Run `test_inputs.py` with INPUTS set. For `test_short_mace.py`, set GEN5 to the
+water fixture directory, SHORT_METHOD to foundation, SHORT_MODEL to the JSON
+and SHORT_REF to a directory containing independent FP64 PyTorch predictions.
+Each named NPZ contains x, cell, z, energy, forces and virial in Å and eV.
+Run the evolved test in a directory containing only short-range runs using
+the same template and species order. The test compares at each bead's actual
+coordinates. Never use agreement between independent thermostat trajectories
+as a substitute for comparing force predictions at identical coordinates.

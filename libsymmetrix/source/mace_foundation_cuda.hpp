@@ -920,7 +920,8 @@ template <class Sh, class real> __global__ void k_h1_bias(Model<real> M, Graph<r
     if (i < (long)G.N*Sh::C) G.H1[i] += M.H1_bias[(long)G.elem[i/Sh::C]*Sh::C + i%Sh::C];
 }
 
-template <class real> __global__ void k_outputs(Graph<real> G, double* eatom, double* out) {
+template <class real, bool beads = false>
+__global__ void k_outputs(Graph<real> G, double* eatom, double* out, int bead_size = 0) {
     __shared__ double part[7][WARPS];
     const int n = (blockIdx.x*blockDim.x + threadIdx.x) >> 5;
     const int lane = threadIdx.x & 31;
@@ -949,8 +950,12 @@ template <class real> __global__ void k_outputs(Graph<real> G, double* eatom, do
     }
     for (int c = 0; c < 7; ++c) {
         const double s = warp_sum(v[c]);
-        if (lane == 0) part[c][warp] = s;
+        if constexpr (beads) {
+            // Nodes are sorted by element. Recover the bead in original atom order.
+            if (lane == 0 && n < G.N) atomicAdd(out + 7*(G.atom[n]/bead_size) + c, s);
+        } else if (lane == 0) part[c][warp] = s;
     }
+    if constexpr (beads) return;
     __syncthreads();
     if (threadIdx.x < 7) {
         double s = 0;

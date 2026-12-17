@@ -1,11 +1,15 @@
 #pragma once
 
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 struct Evaluator {
     virtual ~Evaluator() = default;
+    virtual void compute_beads(int, int, const double*, const int*, const double*, double*, double*) {
+        throw std::invalid_argument("Batched MACE requires CUDA");
+    }
     virtual double compute(int n, const double* x, const int* numbers, const double* cell, const bool* pbc,
                            double* forces, double* virial, double* energies) = 0;
 };
