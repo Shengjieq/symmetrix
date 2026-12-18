@@ -56,7 +56,7 @@ def main():
     args = parser.parse_args()
 
     import json
-    from importlib.metadata import version
+    from importlib.metadata import PackageNotFoundError, version
     from pathlib import Path
 
     if len(Path(args.model).suffix) == 0:
@@ -77,8 +77,20 @@ def main():
     )
     packages = ("symmetrix", "mace-torch", "torch")
     if output.get("model_type") == "LocalSplitCharges":
-        packages += ("mace-scf", "graph-longrange", "e3nn")
-    output["extracted_with"] = {p: version(p) for p in packages}
+        packages += ("mace-scf", "mace-tools", "graph-longrange", "e3nn")
+
+    def installed(name):
+        # mace-scf or mace-tools provides the LSC classes; record whichever exists.
+        try:
+            return version(name)
+        except PackageNotFoundError:
+            return None
+
+    output["extracted_with"] = {
+        p: v
+        for p in packages
+        if (v := installed(p)) is not None or p in ("symmetrix", "torch")
+    }
 
     ### ----- WRITE JSON -----
 

@@ -72,7 +72,8 @@ def extract_mace_data(
 
     # LSC owns its head validation. Generic MACE head conversion can rebuild
     # the model without its charge-transfer blocks.
-    if type(model).__name__ == "LocalSplitCharges":
+    # mace-tools names the same model LocalSymmetricCharges.
+    if type(model).__name__ in ("LocalSplitCharges", "LocalSymmetricCharges"):
         from .extract_mace_lsc import extract_mace_data_lsc
 
         return extract_mace_data_lsc(

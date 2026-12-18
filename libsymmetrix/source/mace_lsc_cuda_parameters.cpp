@@ -364,6 +364,11 @@ LSCCudaParameters prepare_lsc_cuda_parameters(const std::string& filename,const 
     for(int t=0;t<2;++t) {
         const auto suffix="_"+std::to_string(t), number=std::to_string(t);
         for(const std::string name:{"linear_up","linear","product_linear","readout"})linear(model,name+suffix,j.at(name+suffix));
+        if(j.contains("readout_mlp"+suffix)){
+            const auto& mlp=j.at("readout_mlp"+suffix);
+            linear(model,"readout_mlp"+suffix,mlp.at("linear"));
+            real(model,"readout_mlp"+suffix+".scale",{1},std::vector<double>{mlp.at("activation_scale").get<double>()});
+        }
         for(size_t e=0;e<species;++e)linear(model,"skip"+suffix+"."+std::to_string(e),j.at("skip"+suffix)[e]);
         convolution(model,"conv_tp"+suffix,j.at("conv_tp"+suffix));
         const auto B="B"+number,M="M"+number;

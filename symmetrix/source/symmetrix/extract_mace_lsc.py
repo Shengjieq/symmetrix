@@ -62,13 +62,46 @@ def _oxidation_embedding(block):
     }
 
 
+def _nonlinear_readout(readout, hidden):
+    """Validate MACE's NonLinearReadoutBlock: linear, normalized SiLU, linear.
+
+    Returns the hidden width and the activation's second-moment normalization.
+    """
+    width = Irreps(readout.linear_1.irreps_out).count("0e")
+    _require(
+        Irreps(readout.linear_1.irreps_in) == hidden
+        and Irreps(readout.linear_1.irreps_out) == Irreps(f"{width}x0e")
+        and Irreps(readout.linear_2.irreps_in) == Irreps(f"{width}x0e")
+        and Irreps(readout.linear_2.irreps_out) == Irreps("0e")
+        and width > 0,
+        "the non-linear final readout must map hidden scalars through one scalar MLP layer",
+    )
+    with torch.no_grad():
+        x = torch.linspace(-6.0, 6.0, 241, dtype=torch.float64)[:, None].repeat(
+            1, width
+        )
+        y = readout.non_linearity(x)
+        silu = torch.nn.functional.silu(x)
+        scale = float(y[-1, 0] / silu[-1, 0])
+        _require(
+            torch.allclose(y, scale * silu, rtol=1e-12, atol=1e-12),
+            "the non-linear final readout must use a (normalized) SiLU activation",
+        )
+    return width, _positive(scale, "readout activation scale")
+
+
 def validate_lsc_architecture(model):
     """Validate the first supported LSC family and return descriptive sections.
 
     Validation uses explicit exceptions, so Python's ``-O`` cannot disable it.
     This is intentionally narrower than all architectures MACE-SCF can train.
     """
-    _require_type(model, "LocalSplitCharges", "model")
+    from .lsc_promote import LSC_MODEL_TYPES
+
+    _require(
+        type(model).__name__ in LSC_MODEL_TYPES,
+        f"model must be one of {LSC_MODEL_TYPES}; found {type(model).__name__}",
+    )
     _require(len(model.heads) == 1, "only single-head models are supported")
     _require(
         all(
@@ -204,12 +237,15 @@ def validate_lsc_architecture(model):
             all(c.weights_max.shape[0] == len(zs) for c in contractions),
             f"{label} product weights must match the species count",
         )
-        _require_type(readout, "LinearReadoutBlock", f"{label} energy readout")
-        _require(
-            Irreps(readout.linear.irreps_in) == hidden
-            and Irreps(readout.linear.irreps_out) == Irreps("0e"),
-            f"{label} energy readout must map the hidden features to one scalar",
-        )
+        if index == 1 and type(readout).__name__ == "NonLinearReadoutBlock":
+            _nonlinear_readout(readout, hidden)
+        else:
+            _require_type(readout, "LinearReadoutBlock", f"{label} energy readout")
+            _require(
+                Irreps(readout.linear.irreps_in) == hidden
+                and Irreps(readout.linear.irreps_out) == Irreps("0e"),
+                f"{label} energy readout must map the hidden features to one scalar",
+            )
         _require_type(
             source,
             "OxidationDependentSymmetricPredictionSourceBlock",
@@ -239,9 +275,15 @@ def validate_lsc_architecture(model):
             source.conv_tp.weight_numel == 256,
             f"{label} transfer requires 256 radial weights",
         )
+        radial_mlp = list(source.conv_tp_weights.hs)
+        # Evaluators fold the last radial layer into spline tables, so the
+        # hidden width is free; the depth and input/output sizes are not.
         _require(
-            list(source.conv_tp_weights.hs) == [8, 32, 32, 32, 256],
-            f"{label} transfer radial network must be 8/32/32/32/256",
+            len(radial_mlp) == 5
+            and radial_mlp[0] == 8
+            and radial_mlp[-1] == 256
+            and len(set(radial_mlp[1:-1])) == 1,
+            f"{label} transfer radial network must be 8/W/W/W/256",
         )
         _require(
             Irreps(source.linear.irreps_in) == Irreps("128x0e")
@@ -305,7 +347,8 @@ def validate_lsc_architecture(model):
                 energy.density_smearing_width, "density smearing width"
             ),
             "include_self_interaction": bool(energy.include_self_interaction),
-            "default_pbc_handling": energy.pbc_handling,
+            # mace-tools' GTOElectrostaticEnergy predates pbc_handling.
+            "default_pbc_handling": getattr(energy, "pbc_handling", "mixed_periodic"),
             "density_coefficient_order": ["q", "dipole_y", "dipole_z", "dipole_x"],
         },
     }
@@ -528,7 +571,18 @@ def _learned_parameters_and_splines(model, output, num_spline_points, r_min):
         contraction[f"B{t}_spec"] = [list(term) for term in contraction[f"B{t}_spec"]]
         output.update(contraction)
         output[f"product_linear_{t}"] = _linear(product.linear, hidden, hidden)
-        output[f"readout_{t}"] = _linear(readout.linear, hidden, "0e")
+        if type(readout).__name__ == "NonLinearReadoutBlock":
+            # readout_t maps hidden scalars to the MLP layer; readout_mlp_t
+            # holds the normalized SiLU and the map to the node energy.
+            width, scale = _nonlinear_readout(readout, hidden)
+            output[f"readout_{t}"] = _linear(readout.linear_1, hidden, f"{width}x0e")
+            output[f"readout_mlp_{t}"] = {
+                "activation": "silu",
+                "activation_scale": scale,
+                "linear": _linear(readout.linear_2, f"{width}x0e", "0e"),
+            }
+        else:
+            output[f"readout_{t}"] = _linear(readout.linear, hidden, "0e")
         exported_source = output["sources"][t]
         exported_source["oxidation_embedding"]["linear"] = _linear(
             source.oxidation_state_linear, "8x0e", "128x0e"
@@ -562,6 +616,14 @@ def extract_mace_data_lsc(
     compression_margin=None,
 ):
     """Export the supported LSC local neural model using Polar's conventions."""
+    from .lsc_promote import needs_promotion, promote_lsc_variant
+
+    source_model_type = type(model).__name__
+    promoted = needs_promotion(model)
+    if promoted:
+        # Default-configured checkpoints are exact special cases of the
+        # exported family; see lsc_promote for the embedding.
+        model = promote_lsc_variant(model)
     sections = validate_lsc_architecture(model)
     if head is not None and head != model.heads[0]:
         raise ValueError(
@@ -607,6 +669,8 @@ def extract_mace_data_lsc(
         # Updated only after all learned parameters and splines are exported.
         "export_status": "architecture_only",
         "head": model.heads[0],
+        "source_model_type": source_model_type,
+        "promoted_from_default_lsc": promoted,
         "source_num_elements": len(zs),
         "source_element_indices": indices,
         "formal_charges": formal[indices].tolist(),
