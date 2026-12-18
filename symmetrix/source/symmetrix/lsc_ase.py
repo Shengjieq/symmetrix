@@ -1,7 +1,11 @@
 """ASE front end for native LSC inference, independent of PyTorch and LAMMPS."""
 
 import numpy as np
-from ase.calculators.calculator import Calculator, PropertyNotImplementedError, all_changes
+from ase.calculators.calculator import (
+    Calculator,
+    PropertyNotImplementedError,
+    all_changes,
+)
 
 
 class MACELSC(Calculator):
@@ -19,11 +23,26 @@ class MACELSC(Calculator):
     """
 
     implemented_properties = [
-        "energy", "free_energy", "energies", "forces", "stress", "charges", "dipole"
+        "energy",
+        "free_energy",
+        "energies",
+        "forces",
+        "stress",
+        "charges",
+        "dipole",
     ]
 
-    def __init__(self, model_file, device="cuda", dtype=None, electrostatics="auto",
-                 mesh_spacing=0.7, mesh_order=8, external_field=None, **kwargs):
+    def __init__(
+        self,
+        model_file,
+        device="cuda",
+        dtype=None,
+        electrostatics="auto",
+        mesh_spacing=0.7,
+        mesh_order=8,
+        external_field=None,
+        **kwargs,
+    ):
         super().__init__(**kwargs)
         if device not in ("cpu", "cuda"):
             raise ValueError("device must be 'cpu' or 'cuda'")
@@ -39,11 +58,14 @@ class MACELSC(Calculator):
             raise ValueError("mesh_order must be an integer between 4 and 10")
         field = None if external_field is None else self._vector(external_field)
         from ._mace_foundation import neighbor_list
+
         if device == "cpu":
             from .symmetrix import MACELSC as Evaluator
+
             evaluator = Evaluator(str(model_file))
         else:
             from .symmetrix import MACELSCCuda
+
             evaluator = MACELSCCuda(str(model_file), dtype)
             evaluator.use_batched_reverse = True
             evaluator.use_batched_source_reverse = True
@@ -57,7 +79,9 @@ class MACELSC(Calculator):
         self._neighbor_list = neighbor_list
         self._model_numbers = [int(z) for z in evaluator.atomic_numbers]
         self._types = np.full(119, -1, dtype=np.int32)
-        self._types[self._model_numbers] = np.arange(len(self._model_numbers), dtype=np.int32)
+        self._types[self._model_numbers] = np.arange(
+            len(self._model_numbers), dtype=np.int32
+        )
         self._solver = None
         self._last_field = None
         self._evaluated = False
@@ -99,11 +123,18 @@ class MACELSC(Calculator):
     def _boundary(self, atoms):
         count = int(np.count_nonzero(atoms.pbc))
         if count not in (0, 3):
-            raise ValueError("MACELSC supports clusters or cells periodic in all three directions")
-        if not np.isfinite(atoms.positions).all() or not np.isfinite(atoms.cell.array).all():
+            raise ValueError(
+                "MACELSC supports clusters or cells periodic in all three directions"
+            )
+        if (
+            not np.isfinite(atoms.positions).all()
+            or not np.isfinite(atoms.cell.array).all()
+        ):
             raise ValueError("positions and cell must be finite")
         if count == 3 and not abs(np.linalg.det(atoms.cell.array)) > 0:
-            raise ValueError("A periodic MACELSC calculation requires a nonsingular cell")
+            raise ValueError(
+                "A periodic MACELSC calculation requires a nonsingular cell"
+            )
         solver = self.electrostatics
         if solver == "auto":
             solver = "mesh" if count == 3 else "direct"
@@ -114,24 +145,33 @@ class MACELSC(Calculator):
     def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
         unknown = set(properties) - set(self.implemented_properties)
         if unknown:
-            raise PropertyNotImplementedError(f"Unsupported properties: {sorted(unknown)}")
+            raise PropertyNotImplementedError(
+                f"Unsupported properties: {sorted(unknown)}"
+            )
         super().calculate(atoms, properties, system_changes)
         a = self.atoms
         periodic, solver = self._boundary(a)
         if "stress" in properties and not periodic:
-            raise PropertyNotImplementedError("MACELSC stress is defined for fully periodic cells")
+            raise PropertyNotImplementedError(
+                "MACELSC stress is defined for fully periodic cells"
+            )
         field = self._field(a)
         if not self._evaluated or system_changes or field != self._last_field:
             self.results = {}
             self._evaluated = False
             numbers = np.asarray(a.numbers)
-            if (numbers.min(initial=1) < 1 or numbers.max(initial=1) > 118
-                    or (self._types[numbers] < 0).any()):
+            if (
+                numbers.min(initial=1) < 1
+                or numbers.max(initial=1) > 118
+                or (self._types[numbers] < 0).any()
+            ):
                 missing = sorted(set(numbers.tolist()) - set(self._model_numbers))
                 raise ValueError(f"atomic numbers {missing} are not in the model")
             if solver != self._solver:
                 if solver == "mesh":
-                    self.evaluator.set_mesh_electrostatics(self.mesh_spacing, self.mesh_order)
+                    self.evaluator.set_mesh_electrostatics(
+                        self.mesh_spacing, self.mesh_order
+                    )
                 else:
                     self.evaluator.set_electrostatics_hook(None)
                 self._solver = solver
@@ -143,9 +183,16 @@ class MACELSC(Calculator):
             vectors = np.ascontiguousarray(x[j] - x[i] + shift @ cell)
             types = np.ascontiguousarray(self._types[numbers])
             self.evaluator.compute_energy_forces(
-                types, edges, vectors, x, cell, pbc,
-                "mixed_periodic" if periodic else "realspace", field,
-                compute_stress=periodic)
+                types,
+                edges,
+                vectors,
+                x,
+                cell,
+                pbc,
+                "mixed_periodic" if periodic else "realspace",
+                field,
+                compute_stress=periodic,
+            )
             if self.device == "cuda":
                 forces = self.evaluator.download_forces(False)["forces"]
             else:
@@ -160,10 +207,14 @@ class MACELSC(Calculator):
             if prop in self.results:
                 continue
             if prop == "charges":
-                self.results[prop] = (self.evaluator.download_atomic_charges()
-                                      if self.device == "cuda" else
-                                      np.asarray(self.evaluator.partial_charges).copy())
+                self.results[prop] = (
+                    self.evaluator.download_atomic_charges()
+                    if self.device == "cuda"
+                    else np.asarray(self.evaluator.partial_charges).copy()
+                )
             elif prop == "dipole":
                 self.results[prop] = np.asarray(self.evaluator.dipole).copy()
             elif prop == "energies":
-                self.results[prop] = np.asarray(self.evaluator.download_node_energies()).copy()
+                self.results[prop] = np.asarray(
+                    self.evaluator.download_node_energies()
+                ).copy()

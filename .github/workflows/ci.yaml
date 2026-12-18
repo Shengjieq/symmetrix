@@ -162,7 +162,8 @@ jobs:
         - mace-torch: "mace-torch==0.3.10"
           torch: "torch==2.5.*"
         - mace-torch: "mace-torch"
-          torch: "torch"
+          # e3nn 0.4.4 uses torch.jit.script, which is absent in PyTorch 2.16.
+          torch: "torch<2.16"
     steps:
     - name: Clone repo
       uses: actions/checkout@v6
@@ -180,7 +181,7 @@ jobs:
       run: |
         uv venv --clear
         source .venv/bin/activate
-        uv pip install "${{ matrix.torch }}" "${{ matrix.mace-torch }}" "./symmetrix[mace]"
+        uv pip install --torch-backend=cpu "${{ matrix.torch }}" "${{ matrix.mace-torch }}" "./symmetrix[mace]"
         deactivate
     - name: Test model extraction
       run: |

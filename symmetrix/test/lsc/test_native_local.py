@@ -5,8 +5,6 @@ import json
 import numpy as np
 import pytest
 import symmetrix
-import torch
-from symmetrix.extract_mace_lsc import extract_mace_data_lsc
 
 from .reference import load_atoms
 
@@ -16,6 +14,8 @@ C = 128
 
 @pytest.fixture(scope="module")
 def local_native(lsc_model, tmp_path_factory):
+    from symmetrix.extract_mace_lsc import extract_mace_data_lsc
+
     document = extract_mace_data_lsc(lsc_model, [1, 8])
     path = tmp_path_factory.mktemp("native-lsc-local") / "water-local.json"
     path.write_text(json.dumps(document, allow_nan=False))
@@ -57,6 +57,8 @@ def hidden_layout(x):
 
 def torch_local(model, numbers, edge_index, vectors):
     """Run original blocks directly, omitting the separate charge/electrostatic path."""
+    import torch
+
     with torch.no_grad():
         types = torch.tensor(
             [model.atomic_numbers.tolist().index(int(z)) for z in numbers]
@@ -223,6 +225,8 @@ def test_local_energy_rotation_and_ordering(local_native, lsc_model):
 
 
 def test_local_species_subset(lsc_model, tmp_path):
+    from symmetrix.extract_mace_lsc import extract_mace_data_lsc
+
     data_out = extract_mace_data_lsc(lsc_model, [8])
     path = tmp_path / "oxygen-local.json"
     path.write_text(json.dumps(data_out, allow_nan=False))
@@ -279,6 +283,8 @@ def test_empty_graph_cutoff_and_repeated_calls(local_native, lsc_model):
 
 
 def test_more_knots_improve_local_readout_accuracy(local_native, lsc_model, tmp_path):
+    from symmetrix.extract_mace_lsc import extract_mace_data_lsc
+
     document = extract_mace_data_lsc(lsc_model, [1, 8], num_spline_points=64)
     path = tmp_path / "coarse-local.json"
     path.write_text(json.dumps(document, allow_nan=False))
@@ -363,6 +369,8 @@ def test_local_rejects_invalid_graph(local_native, variant):
     ("name", "value"), [("normalization", "integral"), ("normalize", False)]
 )
 def test_export_requires_matching_harmonics(lsc_model, monkeypatch, name, value):
+    from symmetrix.extract_mace_lsc import extract_mace_data_lsc
+
     monkeypatch.setattr(lsc_model.spherical_harmonics, name, value)
     with pytest.raises(
         NotImplementedError, match="component-normalized unit-vector harmonics"

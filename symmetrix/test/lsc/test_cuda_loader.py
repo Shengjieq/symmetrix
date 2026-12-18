@@ -7,7 +7,6 @@ import os
 import numpy as np
 import pytest
 import symmetrix
-from symmetrix.extract_mace_lsc import extract_mace_data_lsc
 
 from .reference import REPO
 
@@ -17,6 +16,8 @@ pytestmark = pytest.mark.lsc_reference
 @pytest.fixture(scope="module")
 def cuda_document(lsc_model):
     # Layout tests need the real learned parameters, not 1,024 interpolation knots.
+    from symmetrix.extract_mace_lsc import extract_mace_data_lsc
+
     return extract_mace_data_lsc(lsc_model, [1, 8], num_spline_points=16)
 
 
@@ -252,6 +253,8 @@ def test_mixed_rounding_edges(cuda_document, tmp_path):
 
 
 def test_species_subset_packing(lsc_model, cuda_document, tmp_path):
+    from symmetrix.extract_mace_lsc import extract_mace_data_lsc
+
     document = extract_mace_data_lsc(lsc_model, [8], num_spline_points=16)
     packed = symmetrix.prepare_lsc_cuda_parameters(
         write_document(document, tmp_path), "float32"
@@ -287,9 +290,7 @@ def test_actual_device_parameter_round_trip(cuda_file, precision, record_propert
         expected, actual = host.parameter(name), gpu.download_parameter(name)
         assert actual.dtype == expected.dtype and actual.shape == expected.shape
         assert actual.tobytes() == expected.tobytes(), name
-    assert gpu.can_evaluate_energy and hasattr(
-        gpu, "compute_energy_forces"
-    )
+    assert gpu.can_evaluate_energy and hasattr(gpu, "compute_energy_forces")
     for key, value in {
         "device": gpu.device_name,
         "precision": precision,

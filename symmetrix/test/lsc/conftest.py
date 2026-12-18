@@ -1,11 +1,18 @@
 import os
+from importlib.util import find_spec
 
 import pytest
 
+from .reference import REPO, model_path
+
 
 def pytest_configure(config):
-    config.addinivalue_line("markers", "lsc_organic: opt-in frozen benzene/EMC native-reference pilot")
-    config.addinivalue_line("markers", "lsc_lammps: requires the LSC LAMMPS development build")
+    config.addinivalue_line(
+        "markers", "lsc_organic: opt-in frozen benzene/EMC native-reference pilot"
+    )
+    config.addinivalue_line(
+        "markers", "lsc_lammps: requires the LSC LAMMPS development build"
+    )
     config.addinivalue_line(
         "markers", "lsc_cuda: requires the CUDA build and an allocated GPU"
     )
@@ -14,8 +21,34 @@ def pytest_configure(config):
     )
 
 
+def pytest_runtest_setup(item):
+    # A clean checkout contains snapshots, but no model or generated export.
+    # An explicit regression request must fail loudly if its inputs are missing.
+    if item.get_closest_marker("lsc_reference") is None:
+        return
+    if "LSC_REFERENCE_MODEL" in os.environ or any(
+        os.environ.get(flag) == "1"
+        for flag in (
+            "LSC_REQUIRE_CUDA",
+            "LSC_REQUIRE_LAMMPS",
+            "LSC_REQUIRE_CPU_MESH",
+            "LSC_RUN_NVE",
+        )
+    ):
+        return
+    export = REPO / ".lsc-reference-logs" / "water-stage2-energy.json"
+    if not model_path().is_file() and not export.is_file():
+        pytest.skip(
+            "external stage-2 data unavailable; see symmetrix/test/lsc/README.md"
+        )
+
+
 @pytest.fixture(scope="module", autouse=True)
 def reference_precision():
+    if find_spec("torch") is None:
+        yield
+        return
+
     import torch
 
     previous_dtype = torch.get_default_dtype()
@@ -29,7 +62,7 @@ def reference_precision():
 
 @pytest.fixture(scope="module")
 def lsc_checkpoint():
-    from .reference import MODEL_SHA256, model_path, sha256
+    from .reference import MODEL_SHA256, sha256
 
     path = model_path()
     assert path.is_file(), f"Missing frozen LSC checkpoint: {path}"

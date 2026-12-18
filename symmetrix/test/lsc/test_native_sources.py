@@ -5,8 +5,6 @@ import json
 import numpy as np
 import pytest
 import symmetrix
-import torch
-from symmetrix.extract_mace_lsc import extract_mace_data_lsc
 
 from .reference import DATA, load_atoms
 from .test_native_local import graph_for_case, hidden_layout, torch_local
@@ -17,6 +15,8 @@ C = 128
 
 @pytest.fixture(scope="module")
 def source_native(lsc_model, tmp_path_factory):
+    from symmetrix.extract_mace_lsc import extract_mace_data_lsc
+
     document = extract_mace_data_lsc(lsc_model, [1, 8])
     path = tmp_path_factory.mktemp("native-lsc-sources") / "sources.json"
     path.write_text(json.dumps(document, allow_nan=False))
@@ -24,6 +24,8 @@ def source_native(lsc_model, tmp_path_factory):
 
 
 def original_hidden(values):
+    import torch
+
     return torch.tensor(
         np.concatenate(
             [
@@ -39,6 +41,8 @@ def original_hidden(values):
 
 
 def torch_sources(model, numbers, edges, vectors, positions):
+    import torch
+
     from mace_scf.electrostatics.utils import compute_polarization
 
     local = torch_local(model, numbers, edges, vectors)
@@ -301,6 +305,8 @@ def test_periodic_flux_polarization_branch(source_native, lsc_model):
 
 
 def test_source_species_subset(lsc_model, tmp_path):
+    from symmetrix.extract_mace_lsc import extract_mace_data_lsc
+
     document = extract_mace_data_lsc(lsc_model, [8])
     path = tmp_path / "oxygen-sources.json"
     path.write_text(json.dumps(document, allow_nan=False))
@@ -372,6 +378,8 @@ def test_source_empty_cutoff_and_state_reset(source_native, lsc_model):
 
 
 def test_more_knots_improve_source_accuracy(source_native, lsc_model, tmp_path):
+    from symmetrix.extract_mace_lsc import extract_mace_data_lsc
+
     document = extract_mace_data_lsc(lsc_model, [1, 8], num_spline_points=64)
     path = tmp_path / "coarse-sources.json"
     path.write_text(json.dumps(document, allow_nan=False))

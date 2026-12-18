@@ -6,8 +6,6 @@ import json
 import numpy as np
 import pytest
 import symmetrix
-import torch
-from symmetrix.extract_mace_lsc import extract_mace_data_lsc
 
 from .reference import DATA, load_atoms
 from .test_native_local import graph_for_case
@@ -17,6 +15,8 @@ pytestmark = pytest.mark.lsc_reference
 
 @pytest.fixture(scope="module")
 def energy_document(lsc_model):
+    from symmetrix.extract_mace_lsc import extract_mace_data_lsc
+
     return extract_mace_data_lsc(lsc_model, [1, 8])
 
 
@@ -69,6 +69,8 @@ def run_energy(native, model, case, *, mode=None, field=(0, 0, 0), shift=None):
 
 def original_coulomb(native, positions, cell, pbc, mode, include_self=True):
     """Use original library code, with native density, to isolate the energy kernel."""
+    import torch
+
     from graph_longrange.energy import GTOElectrostaticEnergy
     from graph_longrange.kspace import compute_k_vectors_flat
 
@@ -129,6 +131,8 @@ def test_total_and_coulomb_match_reference(
 
 
 def test_export_energy_constants(energy_document, lsc_model):
+    import torch
+
     from graph_longrange.utils import FIELD_CONSTANT
 
     p = energy_document["electrostatics"]["energy_parameters"]

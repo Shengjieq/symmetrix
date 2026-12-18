@@ -5,9 +5,6 @@ import json
 import numpy as np
 import pytest
 import symmetrix
-import torch
-from symmetrix.extract_mace_lsc import _radial_spline, extract_mace_data_lsc
-from symmetrix.extract_mace_polar import _layout
 
 pytestmark = pytest.mark.lsc_reference
 
@@ -15,12 +12,16 @@ pytestmark = pytest.mark.lsc_reference
 @pytest.fixture(scope="module")
 def parameters(lsc_model):
     # Exercise only serialized data in the reconstruction helpers below.
+    from symmetrix.extract_mace_lsc import extract_mace_data_lsc
+
     return json.loads(
         json.dumps(extract_mace_data_lsc(lsc_model, [1, 8]), allow_nan=False)
     )
 
 
 def to_layout(x, irreps):
+    from symmetrix.extract_mace_polar import _layout
+
     return x.detach().numpy()[:, _layout(irreps)[0]]
 
 
@@ -115,6 +116,8 @@ def interaction_radial(data, layer):
 
 
 def test_species_and_oxidation_embeddings(lsc_model, parameters):
+    import torch
+
     model, data = lsc_model, parameters
     attrs = torch.eye(2, dtype=torch.float64)
     with torch.no_grad():
@@ -135,6 +138,8 @@ def test_species_and_oxidation_embeddings(lsc_model, parameters):
 
 @pytest.mark.parametrize("layer", [0, 1])
 def test_interaction_linear_maps(lsc_model, parameters, layer):
+    import torch
+
     interaction = lsc_model.interactions[layer]
     rng = np.random.default_rng(114 + layer)
     x = torch.tensor(rng.normal(size=(3, interaction.linear_up.irreps_in.dim)))
@@ -179,6 +184,8 @@ def test_interaction_linear_maps(lsc_model, parameters, layer):
     "block", ["interaction0", "interaction1", "source0", "source1"]
 )
 def test_convolution_couplings(lsc_model, parameters, block):
+    import torch
+
     layer = int(block[-1])
     tp = (
         lsc_model.interactions
@@ -204,6 +211,8 @@ def test_convolution_couplings(lsc_model, parameters, block):
 
 @pytest.mark.parametrize("layer", [0, 1])
 def test_products_and_energy_readouts(lsc_model, parameters, layer):
+    import torch
+
     product = lsc_model.products[layer]
     species = np.asarray([0, 1, 1, 0])
     attrs = torch.eye(2, dtype=torch.float64)[species]
@@ -231,6 +240,8 @@ def test_products_and_energy_readouts(lsc_model, parameters, layer):
 
 @pytest.mark.parametrize("layer", [0, 1])
 def test_charge_source_from_json(lsc_model, parameters, layer):
+    import torch
+
     source, data = lsc_model.lr_source_maps[layer], parameters["sources"][layer]
     rng = np.random.default_rng(7341 + layer)
     species = np.asarray([0, 0, 1, 0, 0, 1])
@@ -297,6 +308,8 @@ def test_charge_source_from_json(lsc_model, parameters, layer):
 def test_native_spline_values_and_radial_derivatives(
     lsc_model, parameters, block, record_property
 ):
+    import torch
+
     layer = int(block[-1])
     interaction = block.startswith("interaction")
     net = (lsc_model.interactions if interaction else lsc_model.lr_source_maps)[
@@ -335,6 +348,9 @@ def test_native_spline_values_and_radial_derivatives(
 
 
 def test_more_knots_improve_radial_accuracy(lsc_model):
+    import torch
+    from symmetrix.extract_mace_lsc import _radial_spline
+
     net = lsc_model.lr_source_maps[0].conv_tp_weights
     points = np.linspace(0.513, 5.93, 71)
     x = torch.tensor(points)
@@ -364,6 +380,9 @@ def test_more_knots_improve_radial_accuracy(lsc_model):
 
 
 def test_export_preserves_model_and_random_state(lsc_model):
+    import torch
+    from symmetrix.extract_mace_lsc import extract_mace_data_lsc
+
     before = {key: tensor.clone() for key, tensor in lsc_model.state_dict().items()}
     random_state = torch.get_rng_state()
     data = extract_mace_data_lsc(lsc_model, [8], num_spline_points=32)
@@ -382,6 +401,9 @@ def test_export_preserves_model_and_random_state(lsc_model):
 
 
 def test_nonfinite_weights_are_rejected(lsc_model, monkeypatch):
+    import torch
+    from symmetrix.extract_mace_lsc import extract_mace_data_lsc
+
     linear = lsc_model.node_embedding.linear
     weight = linear.weight.detach().clone()
     weight[0] = float("nan")

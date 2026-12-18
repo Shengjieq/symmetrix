@@ -6,30 +6,25 @@ import sys
 
 import numpy as np
 import pytest
-import torch
-from symmetrix.extract_mace_lsc import (
-    extract_mace_data_lsc,
-    validate_lsc_architecture,
-)
 
 from .reference import load_manifest
 
-# The production LSC module above initializes legacy e3nn constants inside its
-# scoped safe_globals context before this lookup. Test that import path too.
-Irreps = importlib.import_module("e3nn.o3").Irreps
-
 pytestmark = pytest.mark.lsc_reference
-exporter = importlib.import_module("symmetrix.extract_mace_data")
 
 
-def test_dispatch_selects_lsc(lsc_checkpoint):
+@pytest.fixture(scope="module")
+def exporter():
+    return importlib.import_module("symmetrix.extract_mace_data")
+
+
+def test_dispatch_selects_lsc(lsc_checkpoint, exporter):
     data = exporter.extract_mace_data(lsc_checkpoint, ["O", "H"])
     assert data["model_type"] == "LocalSplitCharges"
     assert data["atomic_numbers"] == [1, 8]
     assert data["export_status"] == "parameters_and_splines"
 
 
-def test_dispatch_precedes_generic_head_conversion(lsc_model, monkeypatch):
+def test_dispatch_precedes_generic_head_conversion(lsc_model, monkeypatch, exporter):
     monkeypatch.setattr(lsc_model, "heads", ["Default", "other"])
     monkeypatch.setattr(exporter.torch, "load", lambda *args, **kwargs: lsc_model)
 
@@ -63,6 +58,9 @@ def test_dispatch_precedes_generic_head_conversion(lsc_model, monkeypatch):
 def test_architecture_rejects_unsupported_variants(
     lsc_model, monkeypatch, variant, message
 ):
+    import torch
+    from symmetrix.extract_mace_lsc import Irreps, validate_lsc_architecture
+
     model = lsc_model
     if variant == "one_layer":
         monkeypatch.setitem(
@@ -125,6 +123,8 @@ def test_architecture_rejects_unsupported_variants(
 
 
 def test_architecture_records_the_frozen_model(lsc_model):
+    from symmetrix.extract_mace_lsc import validate_lsc_architecture
+
     data = validate_lsc_architecture(lsc_model)
     expected = load_manifest()["model"]["architecture"]
     assert data["architecture"]["hidden_irreps"] == expected["hidden_irreps"]
@@ -148,12 +148,17 @@ def test_architecture_records_the_frozen_model(lsc_model):
 
 
 def test_architecture_rejects_invalid_saved_constants(lsc_model, monkeypatch):
+    import torch
+    from symmetrix.extract_mace_lsc import validate_lsc_architecture
+
     monkeypatch.setitem(lsc_model._buffers, "r_max", torch.tensor(float("nan")))
     with pytest.raises(ValueError, match="cutoff"):
         validate_lsc_architecture(lsc_model)
 
 
 def test_export_has_polars_common_header(lsc_model):
+    from symmetrix.extract_mace_lsc import extract_mace_data_lsc
+
     data = extract_mace_data_lsc(lsc_model, [8, 1])
     assert {
         "format_version",
@@ -181,6 +186,8 @@ def test_export_has_polars_common_header(lsc_model):
 
 
 def test_species_selection_keeps_the_source_index(lsc_model):
+    from symmetrix.extract_mace_lsc import extract_mace_data_lsc
+
     data = extract_mace_data_lsc(lsc_model, [8])
     assert data["atomic_numbers"] == [8]
     assert data["num_elements"] == 1
@@ -197,6 +204,8 @@ def test_species_selection_keeps_the_source_index(lsc_model):
     [([1, 1], "duplicate"), ([6], "absent"), ([1.5], "integers")],
 )
 def test_species_selection_rejects_invalid_values(lsc_model, species, message):
+    from symmetrix.extract_mace_lsc import extract_mace_data_lsc
+
     with pytest.raises(ValueError, match=message):
         extract_mace_data_lsc(lsc_model, species)
 
@@ -212,11 +221,13 @@ def test_species_selection_rejects_invalid_values(lsc_model, species, message):
     ],
 )
 def test_export_rejects_unsupported_options(lsc_model, options, message):
+    from symmetrix.extract_mace_lsc import extract_mace_data_lsc
+
     with pytest.raises(ValueError, match=message):
         extract_mace_data_lsc(lsc_model, [1, 8], **options)
 
 
-def test_existing_polar_dispatch_is_unchanged(monkeypatch):
+def test_existing_polar_dispatch_is_unchanged(monkeypatch, exporter):
     polar_module = importlib.import_module("symmetrix.extract_mace_polar")
     model = type(
         "PolarMACE",
@@ -245,7 +256,7 @@ def test_existing_polar_dispatch_is_unchanged(monkeypatch):
     assert calls == [(model, [1, 8], 256, 0.6)]
 
 
-def test_standard_mace_still_uses_its_own_checks(monkeypatch):
+def test_standard_mace_still_uses_its_own_checks(monkeypatch, exporter):
     model = type(
         "ScaleShiftMACE",
         (),
@@ -330,6 +341,8 @@ def test_cli_keeps_polar_version_metadata_unchanged(tmp_path, monkeypatch):
 
 
 def test_existing_mace_reader_rejects_the_lsc_type(lsc_model, tmp_path):
+    from symmetrix.extract_mace_lsc import extract_mace_data_lsc
+
     import symmetrix
 
     destination = tmp_path / "lsc-architecture.json"

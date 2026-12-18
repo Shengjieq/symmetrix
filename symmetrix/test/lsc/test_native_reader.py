@@ -7,9 +7,6 @@ import re
 import numpy as np
 import pytest
 import symmetrix
-from symmetrix.extract_mace_lsc import extract_mace_data_lsc
-
-pytestmark = pytest.mark.lsc_reference
 
 
 def write_document(path, data):
@@ -21,12 +18,15 @@ def write_document(path, data):
 def native_document(lsc_model, tmp_path_factory):
     # The learned weights are real. Fewer knots keep reader tests small; the
     # existing numerical suite tests spline accuracy separately at 1,024 knots.
+    from symmetrix.extract_mace_lsc import extract_mace_data_lsc
+
     data = extract_mace_data_lsc(lsc_model, [1, 8], num_spline_points=8)
     path = tmp_path_factory.mktemp("native-lsc-reader") / "water-lsc.json"
     write_document(path, data)
     return data, path
 
 
+@pytest.mark.lsc_reference
 def test_native_reader_loads_the_real_export(native_document):
     data, path = native_document
     model = symmetrix.MACELSC(filename=str(path))
@@ -69,7 +69,10 @@ def test_native_reader_loads_the_real_export(native_document):
     assert model.default_pbc_handling == "realspace"
 
 
+@pytest.mark.lsc_reference
 def test_native_reader_loads_a_species_subset(lsc_model, tmp_path):
+    from symmetrix.extract_mace_lsc import extract_mace_data_lsc
+
     data = extract_mace_data_lsc(lsc_model, [8], num_spline_points=8)
     model = symmetrix.MACELSC(write_document(tmp_path / "oxygen.json", data))
     assert model.atomic_numbers == [8]
@@ -81,6 +84,7 @@ def test_native_reader_loads_a_species_subset(lsc_model, tmp_path):
     assert model.atomic_energies == data["atomic_energies"]
 
 
+@pytest.mark.lsc_reference
 def test_native_reader_owns_loaded_arrays(native_document, tmp_path):
     data = copy.deepcopy(native_document[0])
     data["node_embedding"][0][0] = 0.125
@@ -97,6 +101,7 @@ def test_native_reader_owns_loaded_arrays(native_document, tmp_path):
     assert model.atomic_numbers == [1, 8]
 
 
+@pytest.mark.lsc_reference
 @pytest.mark.parametrize(
     ("path", "value", "message"),
     [
@@ -182,6 +187,7 @@ def test_native_reader_rejects_incompatible_data(
         symmetrix.MACELSC(filename)
 
 
+@pytest.mark.lsc_reference
 @pytest.mark.parametrize(
     "path",
     [
@@ -214,6 +220,7 @@ def test_native_reader_reports_a_missing_file(tmp_path):
         symmetrix.MACELSC(str(tmp_path / "absent.json"))
 
 
+@pytest.mark.lsc_reference
 @pytest.mark.parametrize("path", [("r_cut",), ("linear_up_0", "weights", 0, 0)])
 def test_native_reader_rejects_nonfinite_values(native_document, tmp_path, path):
     data = copy.deepcopy(native_document[0])

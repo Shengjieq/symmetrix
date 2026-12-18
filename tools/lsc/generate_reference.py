@@ -148,15 +148,20 @@ def main():
         },
     }
     args.output_dir.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".reference-", dir=args.output_dir.parent) as tmp:
+    with tempfile.TemporaryDirectory(
+        prefix=".reference-", dir=args.output_dir.parent
+    ) as tmp:
         out = Path(tmp) / "water_stage2"
         out.mkdir()
         manifest = {
             "schema_version": 1,
             "purpose": "Frozen original MACE-SCF predictions; no Symmetrix LSC evaluator exists yet",
             "created_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-            "model": {"source": str(model_source), "sha256": MODEL_SHA256,
-                      "default_copy_relative_to_repo": str(DEFAULT_MODEL.relative_to(REPO))},
+            "model": {
+                "source": str(model_source),
+                "sha256": MODEL_SHA256,
+                "default_copy_relative_to_repo": str(DEFAULT_MODEL.relative_to(REPO)),
+            },
             "reference": {
                 "python": sys.version,
                 "python_executable": sys.executable,
@@ -167,9 +172,14 @@ def main():
                 "threads": args.threads,
                 "symmetrix_base_commit": git_head(REPO),
             },
-            "units": {"energy": "eV", "forces": "eV/Angstrom", "dipole": "e*Angstrom",
-                      "partial_charges": "e", "partial_dipoles": "e*Angstrom",
-                      "stress": "eV/Angstrom^3"},
+            "units": {
+                "energy": "eV",
+                "forces": "eV/Angstrom",
+                "dipole": "e*Angstrom",
+                "partial_charges": "e",
+                "partial_dipoles": "e*Angstrom",
+                "stress": "eV/Angstrom^3",
+            },
             "density_coefficient_order": ["q", "dipole_y", "dipole_z", "dipole_x"],
             "stress_voigt_order": ["xx", "yy", "zz", "yz", "xz", "xy"],
             "cases": {},
@@ -185,13 +195,19 @@ def main():
                 manifest["model"]["architecture"] = architecture(calculator.model)
                 import mace_scf
                 import graph_longrange
+
                 source_root = Path(inspect.getfile(mace_scf)).resolve().parents[1]
                 manifest["reference"].update(
                     mace_scf_source=str(source_root),
                     mace_scf_commit=git_head(source_root),
-                    graph_longrange_source=str(Path(inspect.getfile(graph_longrange)).parent),
+                    graph_longrange_source=str(
+                        Path(inspect.getfile(graph_longrange)).parent
+                    ),
                 )
-            print(f"Evaluating {name}: {len(atoms)} atoms, {spec['pbc_handling']}", flush=True)
+            print(
+                f"Evaluating {name}: {len(atoms)} atoms, {spec['pbc_handling']}",
+                flush=True,
+            )
             values = evaluate(atoms, calculator, spec["include_stress"])
             if abs(values["partial_charges"].sum()) > 1e-10:
                 raise RuntimeError(f"Charge conservation failed for {name}")
@@ -206,7 +222,9 @@ def main():
                 "num_atoms": len(atoms),
                 "pbc": atoms.pbc.tolist(),
                 "cell_A": atoms.cell.array.tolist(),
-                "cell_note": "Explicit 30 A nonperiodic cell matches reference loader fallback" if name == "dimer" else "Original cell",
+                "cell_note": "Explicit 30 A nonperiodic cell matches reference loader fallback"
+                if name == "dimer"
+                else "Original cell",
                 "pbc_handling": spec["pbc_handling"],
                 "include_stress": spec["include_stress"],
                 "total_formal_charge": 0.0,
@@ -215,7 +233,9 @@ def main():
                 "geometry_sha256": sha256(geometry),
                 "reference_file": archive.name,
                 "reference_sha256": sha256(archive),
-                "outputs": {key: {"shape": list(value.shape)} for key, value in values.items()},
+                "outputs": {
+                    key: {"shape": list(value.shape)} for key, value in values.items()
+                },
                 "energy_eV": float(values["energy"]),
             }
             print(f"Saved {name}: energy={float(values['energy']):.12f} eV", flush=True)

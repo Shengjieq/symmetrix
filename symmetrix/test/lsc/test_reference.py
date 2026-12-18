@@ -17,7 +17,6 @@ from .reference import (
     sha256,
 )
 
-pytestmark = pytest.mark.lsc_reference
 
 # These tolerances describe CPU float64 reference reproducibility. Future
 # spline/CUDA/mixed-precision implementations need their own accuracy contract.
@@ -65,10 +64,9 @@ def prediction(case, checkpoint):
     return evaluate(load_atoms(name), calculator, spec["include_stress"])
 
 
+@pytest.mark.lsc_reference
 def test_reference_environment_matches_snapshot(manifest):
-    actual = {
-        name: importlib.metadata.version(name) for name in REFERENCE_VERSIONS
-    }
+    actual = {name: importlib.metadata.version(name) for name in REFERENCE_VERSIONS}
     assert actual == manifest["reference"]["packages"] == REFERENCE_VERSIONS
 
 
@@ -84,6 +82,7 @@ def test_saved_fixture_integrity(case):
     assert not any(key.startswith("REF_") for key in atoms.arrays)
 
 
+@pytest.mark.lsc_reference
 def test_reference_outputs_match_saved_predictions(case, prediction):
     name, spec = case
     with np.load(DATA / f"{name}.reference.npz", allow_pickle=False) as expected:
@@ -102,6 +101,7 @@ def test_reference_outputs_match_saved_predictions(case, prediction):
             )
 
 
+@pytest.mark.lsc_reference
 def test_formal_charge_is_conserved(case, prediction):
     _, spec = case
     np.testing.assert_allclose(
@@ -112,6 +112,7 @@ def test_formal_charge_is_conserved(case, prediction):
     )
 
 
+@pytest.mark.lsc_reference
 def test_dimer_forces_are_negative_energy_derivative(checkpoint):
     atoms = load_atoms("dimer")
     calculator = make_calculator(checkpoint, "realspace")

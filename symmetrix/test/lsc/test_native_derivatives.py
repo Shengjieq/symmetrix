@@ -4,8 +4,6 @@ import copy
 
 import numpy as np
 import pytest
-import torch
-from symmetrix.extract_mace_lsc import extract_mace_data_lsc
 
 from .reference import DATA, load_atoms
 from .test_native_energy import load_native
@@ -16,6 +14,8 @@ pytestmark = pytest.mark.lsc_reference
 
 @pytest.fixture(scope="module")
 def derivative_document(lsc_model):
+    from symmetrix.extract_mace_lsc import extract_mace_data_lsc
+
     return extract_mace_data_lsc(lsc_model, [1, 8])
 
 
@@ -129,6 +129,8 @@ def test_native_forces_stress_match_frozen_ase(
 
 
 def torch_coulomb_derivatives(native, inputs, mode):
+    import torch
+
     from graph_longrange.energy import GTOElectrostaticEnergy
     from graph_longrange.kspace import compute_k_vectors_flat
 
@@ -282,6 +284,8 @@ def test_bulk_stress_is_native_strain_derivative(
 
 
 def original_field_derivatives(model, atoms, field, mode):
+    import torch
+
     from graph_longrange.energy import GTOElectrostaticEnergy
     from mace import data
     from mace.tools import AtomicNumberTable
@@ -501,6 +505,8 @@ def test_derivative_input_validation(derivative_native, variant):
 
 
 def test_more_knots_improve_force_accuracy(derivative_native, lsc_model, tmp_path):
+    from symmetrix.extract_mace_lsc import extract_mace_data_lsc
+
     document = extract_mace_data_lsc(lsc_model, [1, 8], num_spline_points=64)
     coarse = load_native(document, tmp_path / "coarse.json")
     inputs = graph_inputs(derivative_native, lsc_model, "dimer")
