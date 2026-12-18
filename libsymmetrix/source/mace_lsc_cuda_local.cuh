@@ -88,6 +88,17 @@ __global__ void initial_features(int N,const int* types,const float* embedding,f
     const size_t i=size_t(blockIdx.x)*blockDim.x+threadIdx.x;
     if(i<size_t(N)*local_channels)features[i]=embedding[types[i/local_channels]*local_channels+i%local_channels];
 }
+// MACE's normalized SiLU between the two maps of a non-linear energy readout.
+__global__ void readout_silu(size_t count,const float* scale,float* x)
+{
+    const size_t i=size_t(blockIdx.x)*blockDim.x+threadIdx.x;
+    if(i<count){const float z=x[i];x[i]=scale[0]*z/(1.f+expf(-z));}
+}
+__global__ void readout_silu_reverse(size_t count,const float* scale,const float* z,float* adjoint)
+{
+    const size_t i=size_t(blockIdx.x)*blockDim.x+threadIdx.x;
+    if(i<count){const float s=1.f/(1.f+expf(-z[i]));adjoint[i]*=scale[0]*s*(1.f+z[i]*(1.f-s));}
+}
 __global__ void linear_bias(size_t count,int channels,float* features,const float* bias)
 {
     const size_t i=size_t(blockIdx.x)*blockDim.x+threadIdx.x;

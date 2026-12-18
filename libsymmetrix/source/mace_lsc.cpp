@@ -261,14 +261,56 @@ Product product(const json& file, int layer, int elements)
     return result;
 }
 
+// MACE's NonLinearReadoutBlock after the first readout map: a normalized SiLU
+// and a map to the node energy. width == 0 denotes a linear energy readout.
+struct ReadoutMLP {
+    int width = 0;
+    double scale = 1.0;
+    MACEPolar::Linear output;
+};
+
 struct Layer {
     MACEPolar::Linear up, output, product_linear, readout;
+    ReadoutMLP readout_mlp;
     std::vector<MACEPolar::Linear> skip;
     Convolution conv;
     Radial radial;
     Product product;
     std::vector<double> up_features;
 };
+
+// Node energies of one layer from its node-major hidden features H.
+void readout_forward(const Layer& layer, int n, const double* H, double* energies)
+{
+    const auto& mlp = layer.readout_mlp;
+    if (mlp.width == 0) {
+        layer.readout.forward(n, H, 4 * C, energies, 1, false);
+        return;
+    }
+    std::vector<double> hidden(size_t(n) * mlp.width);
+    layer.readout.forward(n, H, 4 * C, hidden.data(), mlp.width, false);
+    for (auto& x : hidden) x = mlp.scale * x / (1.0 + std::exp(-x));
+    mlp.output.forward(n, hidden.data(), mlp.width, energies, 1, false);
+}
+
+// Accumulate the derivative of the summed node energies with respect to H.
+void readout_reverse(const Layer& layer, int n, const double* H, double* H_adj)
+{
+    const auto& mlp = layer.readout_mlp;
+    const std::vector<double> ones(n, 1.0);
+    if (mlp.width == 0) {
+        layer.readout.reverse(n, ones.data(), 1, H_adj, 4 * C);
+        return;
+    }
+    std::vector<double> hidden(size_t(n) * mlp.width), adj(size_t(n) * mlp.width, 0.0);
+    layer.readout.forward(n, H, 4 * C, hidden.data(), mlp.width, false);
+    mlp.output.reverse(n, ones.data(), 1, adj.data(), mlp.width);
+    for (size_t i = 0; i < hidden.size(); ++i) {
+        const double sigmoid = 1.0 / (1.0 + std::exp(-hidden[i]));
+        adj[i] *= mlp.scale * sigmoid * (1.0 + hidden[i] * (1.0 - sigmoid));
+    }
+    layer.readout.reverse(n, adj.data(), mlp.width, H_adj, 4 * C);
+}
 
 struct Source {
     Oxidation embedding;
@@ -1136,10 +1178,9 @@ void MACELSC::reverse_charges()
                 parameters->Y.data(), parameters->Y.size(), Y_grad.data(), Y_grad.size());
         }
         auto& H_adj=parameters->H_adj;
-        const std::vector<double> readout_adj(n, 1.0);
         for (int t = 0; t < 2; ++t) {
             H_adj[t].assign(long(n)*4*C, 0.0);
-            parameters->layers[t].readout.reverse(n, readout_adj.data(), 1, H_adj[t].data(), 4*C);
+            readout_reverse(parameters->layers[t], n, (t == 0 ? H1 : H2).data(), H_adj[t].data());
             reverse_source(parameters->sources[t], senders, receivers, parameters->starts, parameters->edges,
                 parameters->outgoing_starts, parameters->outgoing_edges, parameters->radii, parameters->Y,
                 Y_grad, edge_vectors, t == 0 ? H1 : H2, density_energy_gradient, flux_adj, H_adj[t], edge_adj);
@@ -1392,8 +1433,8 @@ double MACELSC::compute_readouts()
     const auto node_types=graph_layout().owned_types();const int n=node_types.size();
     if(n){
     layer_node_energies[0].resize(n); layer_node_energies[1].resize(n);
-    parameters->layers[0].readout.forward(n, H1.data(), 4 * C, layer_node_energies[0].data(), 1, false);
-    parameters->layers[1].readout.forward(n, H2.data(), 4 * C, layer_node_energies[1].data(), 1, false);
+    readout_forward(parameters->layers[0], n, H1.data(), layer_node_energies[0].data());
+    readout_forward(parameters->layers[1], n, H2.data(), layer_node_energies[1].data());
     local_node_energies.resize(n);
     for (int i = 0; i < n; ++i)
         local_node_energies[i] = atomic_energies[node_types[i]] + layer_node_energies[0][i] + layer_node_energies[1][i];
@@ -1581,7 +1622,10 @@ void MACELSC::load_parameters(const LSCModelData& model)
         expect(field(info, "input_irreps", layer_path), layer_path + ".input_irreps", t == 0 ? "128x0e" : "128x0e+128x1o");
         expect(field(info, "target_irreps", layer_path), layer_path + ".target_irreps", "128x0e+128x1o+128x2e+128x3o");
         expect(field(info, "output_irreps", layer_path), layer_path + ".output_irreps", "128x0e+128x1o");
-        expect(field(info, "energy_readout", layer_path), layer_path + ".energy_readout", "LinearReadoutBlock");
+        const auto readout_type = text(field(info, "energy_readout", layer_path), layer_path + ".energy_readout");
+        const bool nonlinear_readout = t == 1 and readout_type == "NonLinearReadoutBlock";
+        require(readout_type == "LinearReadoutBlock" or nonlinear_readout, layer_path + ".energy_readout",
+                "expected LinearReadoutBlock (or NonLinearReadoutBlock in the final layer)");
         require(integer(field(info, "correlation", layer_path), layer_path + ".correlation") == 3, layer_path + ".correlation", "requires order three");
         number(field(info, "avg_num_neighbors", layer_path), layer_path + ".avg_num_neighbors", true);
         auto& layer = parameters->layers[t];
@@ -1597,7 +1641,19 @@ void MACELSC::load_parameters(const LSCModelData& model)
             layer.skip.push_back(linear(skip[e], "skip" + suffix + "[" + std::to_string(e) + "]", t == 0 ? std::vector<int>{C, 0} : hidden, hidden));
         layer.product = product(file, t, num_elements);
         layer.product_linear = linear(field(file, "product_linear" + suffix), "product_linear" + suffix, hidden, hidden);
-        layer.readout = linear(field(file, "readout" + suffix), "readout" + suffix, {C}, {1});
+        if (nonlinear_readout) {
+            const auto mlp_path = "readout_mlp" + suffix;
+            const auto& mlp = field(file, mlp_path);
+            expect(field(mlp, "activation", mlp_path), mlp_path + ".activation", "silu");
+            auto& readout_mlp = layer.readout_mlp;
+            readout_mlp.scale = number(field(mlp, "activation_scale", mlp_path), mlp_path + ".activation_scale", true);
+            const auto& output_map = field(mlp, "linear", mlp_path);
+            readout_mlp.width = integer(field(output_map, "in", mlp_path + ".linear")[0], mlp_path + ".linear.in", 1);
+            layer.readout = linear(field(file, "readout" + suffix), "readout" + suffix, {C}, {readout_mlp.width});
+            readout_mlp.output = linear(output_map, mlp_path + ".linear", {readout_mlp.width}, {1});
+        } else {
+            layer.readout = linear(field(file, "readout" + suffix), "readout" + suffix, {C}, {1});
+        }
         const auto& values = field(file, "radial_spline_values" + suffix);
         const auto& derivs = field(file, "radial_spline_derivs" + suffix);
         require(length(values, "radial_spline_values" + suffix) == 1 and length(derivs, "radial_spline_derivs" + suffix) == 1,
@@ -1610,9 +1666,11 @@ void MACELSC::load_parameters(const LSCModelData& model)
         const auto& j = sources[t];
         expect(field(j, "type", path), path + ".type", "OxidationDependentSymmetricPredictionSourceBlock");
         expect(field(j, "multipole_irreps", path), path + ".multipole_irreps", "1x0e+1x1o");
-        require(integers(field(j, "radial_mlp", path), path + ".radial_mlp", 5) == std::vector<int>({8, 32, 32, 32, 256})
+        // The last radial layer is folded into the splines, so the hidden width is free.
+        const auto radial_mlp = integers(field(j, "radial_mlp", path), path + ".radial_mlp", 5);
+        require(radial_mlp[0] == 8 and radial_mlp[4] == 256 and radial_mlp[1] == radial_mlp[2] and radial_mlp[2] == radial_mlp[3]
                 and integer(field(j, "num_radial_weights", path), path + ".num_radial_weights") == 256,
-                path + ".radial_mlp", "requires 8/32/32/32/256");
+                path + ".radial_mlp", "requires 8/W/W/W/256");
         require(boolean(field(j, "zero_charges", path), path + ".zero_charges"), path + ".zero_charges", "local monopoles must be replaced by transfers");
         auto& source = parameters->sources[t];
         source.embedding = oxidation(field(j, "oxidation_embedding", path), path + ".oxidation_embedding");
@@ -1634,7 +1692,7 @@ void MACELSC::load_parameters(const LSCModelData& model)
         require(source.transfer_scale == 1.0 / 40.0, path + ".transfer_scale", "expected 1/40");
         source.radial = radial(field(j, "radial_spline_values", path), field(j, "radial_spline_derivs", path), field(j, "radial_weights", path),
                                path + ".radial_spline", knots, 2 * C, radial_spline_r_min, r_cut);
-        require(source.radial.functions == 32, path + ".radial_spline", "requires 32 hidden functions");
+        require(source.radial.functions == radial_mlp[3], path + ".radial_spline", "hidden functions must match radial_mlp");
         source_radial_shapes.push_back({source.radial.functions, knots, 2 * C});
     }
     kspace_cutoff = number(field(file, "kspace_cutoff"), "kspace_cutoff", true);
@@ -1824,7 +1882,7 @@ void MACELSC::begin_distributed_reverse(std::span<const double> pg,const std::ar
     if(E){sphericart::SphericalHarmonics<double> harmonics(3);harmonics.compute_array_with_gradients(g.edge_vectors().data(),g.edge_vectors().size(),parameters->Y.data(),parameters->Y.size(),parameters->Y_grad.data(),parameters->Y_grad.size());}
     const bool remote=g.uses_remote_ghosts();const int K=remote?M:N;LSCSlotAdjacency adj(g);const auto senders=g.feature_senders();
     for(int t=0;t<2;++t){auto& gradient=parameters->mpi_H_adj[t];gradient.assign(size_t(M)*4*C,0);
-        if(N){std::vector<double> ones(N,1);parameters->layers[t].readout.reverse(N,ones.data(),1,gradient.data(),4*C);}
+        if(N)readout_reverse(parameters->layers[t],N,(t==0?H1:H2).data(),gradient.data());
         if(K){std::vector<double> H=remote?parameters->halo_features[t]:(t==0?H1:H2);
             std::vector<double> da(density.begin(),density.begin()+size_t(K)*4);
             reverse_source(parameters->sources[t],senders,g.receivers(),adj.incoming_starts,adj.incoming_edges,adj.outgoing_starts,adj.outgoing_edges,
