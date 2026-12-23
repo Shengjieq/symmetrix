@@ -90,6 +90,10 @@ endif()
 if(SYMMETRIX_KOKKOS)
     target_compile_definitions(symmetrix_bindings PRIVATE SYMMETRIX_KOKKOS)
     target_link_libraries(symmetrix_bindings PRIVATE Kokkos::kokkos)
+    if(Kokkos_ENABLE_CUDA)
+        # Includes the CUDA foundation kernels, which call constexpr helpers on the device.
+        set_source_files_properties(source/cpp/mace_lsc_cuda.cpp PROPERTIES COMPILE_OPTIONS --expt-relaxed-constexpr)
+    endif()
 endif()
 
 install(TARGETS symmetrix_bindings DESTINATION symmetrix)
